@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import datetime
 from typing import Any
@@ -341,16 +342,31 @@ async def handle_turn(clinic_id: UUID, phone_e164: str, user_message: str, role:
 
     ctx = SessionContext(clinic_id=clinic_id, family_account_id=family_id, turn_id=str(uuid.uuid4()))
 
+    async def _save_msg(msg_role: str, text: str, rf_cat: str | None = None, trace: list[dict[str, Any]] | None = None):
+        async with get_tenant_conn(clinic_id) as conn:
+            await conn.execute(
+                """
+                INSERT INTO chat_messages (clinic_id, family_account_id, role, content, red_flag, tool_trace_json)
+                VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+                """,
+                clinic_id, family_id, msg_role, text, rf_cat, json.dumps(trace or []),
+            )
+
+    await _save_msg("user", user_message)
+
     # Always-on Stage 4 Red-Flag Gate before LLM
     rf = check_red_flags(user_message)
     if rf.triggered:
         await agent_tools.trigger_red_flag_escalation(ctx, rf.category or "urgent", user_message)
+        urgent_reply = (
+            "URGENT: Yeh symptoms emergency ho sakte hain. Kripya turant nearest emergency / "
+            "108 ambulance par call karein. Maine clinic ke on-duty staff ko bhi alert bhej diya hai."
+        )
+        await _save_msg("agent", urgent_reply, rf_cat=rf.category, trace=[{"tool": "trigger_red_flag_escalation", "ok": True}])
         return {
-            "reply": (
-                "URGENT: Yeh symptoms emergency ho sakte hain. Kripya turant nearest emergency / "
-                "108 ambulance par call karein. Maine clinic ke on-duty staff ko bhi alert bhej diya hai."
-            ),
+            "reply": urgent_reply,
             "red_flag": rf.category,
+            "tool_trace": [{"tool": "trigger_red_flag_escalation", "ok": True}],
         }
 
     if not settings.gemini_api_key:
@@ -397,4 +413,5 @@ async def handle_turn(clinic_id: UUID, phone_e164: str, user_message: str, role:
             tool_parts.append(types.Part.from_function_response(name=fc.name, response=result))
         contents.append(types.Content(role="user", parts=tool_parts))
 
+    await _save_msg("agent", reply_text, trace=tool_trace)
     return {"reply": reply_text, "shadow_mode": clinic["shadow_mode"], "tool_trace": tool_trace}

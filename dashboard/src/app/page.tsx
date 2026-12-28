@@ -10,6 +10,11 @@ type ToolStep = { tool: string; ok: boolean };
 type ChatMsg = { role: "user" | "agent"; text: string; redFlag?: string; tools?: ToolStep[] };
 type AutoEvent = { id: string; event_type: string; actor_type: string; created_at: string };
 type QueueItem = { id: string; token_number: number; walkin_name: string | null; priority: string; status: string; doctor_name: string };
+type ApptRecord = { id: string; slot_start: string; status: string; fee_amount: number; is_free_followup: boolean; patient_name: string; doctor_name: string };
+type PatientRecord = { id: string; full_name: string; age_years: number | null; gender: string | null; is_minor: boolean; phone_e164: string | null };
+type DoctorRecord = { id: string; name: string; specialty: string; consultation_fee: number; followup_fee: number };
+type ChatThread = { family_account_id: string; phone_e164: string; ai_paused: boolean; last_message: string | null; last_at: string | null };
+type SavedMsg = { id: string; role: "user" | "agent"; content: string; red_flag: string | null; tool_trace_json: ToolStep[]; created_at: string };
 
 const AUTOMATION_PIPELINES = [
   { name: "Gemini Live Voice", desc: "Speech-to-speech + mid-call DB tools", status: "LIVE" },
@@ -33,11 +38,18 @@ const STAFF_PROMPTS = [
 ];
 
 export default function AutonomousClinicAgentPage() {
+  const [view, setView] = useState<"agent" | "chats" | "records">("agent");
   const [role, setRole] = useState<"patient" | "staff">("patient");
   const [clinics, setClinics] = useState<Clinic[]>([]);
   const [clinicId, setClinicId] = useState<string>(DEFAULT_CLINIC_ID);
   const [events, setEvents] = useState<AutoEvent[]>([]);
   const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [appointments, setAppointments] = useState<ApptRecord[]>([]);
+  const [patients, setPatients] = useState<PatientRecord[]>([]);
+  const [doctors, setDoctors] = useState<DoctorRecord[]>([]);
+  const [chats, setChats] = useState<ChatThread[]>([]);
+  const [selectedFamilyId, setSelectedFamilyId] = useState<string | null>(null);
+  const [savedMessages, setSavedMessages] = useState<SavedMsg[]>([]);
   const [phone, setPhone] = useState("+919999999999");
   const [inputMsg, setInputMsg] = useState("");
   const [messages, setMessages] = useState<ChatMsg[]>([
@@ -65,11 +77,32 @@ export default function AutonomousClinicAgentPage() {
 
   const refreshLiveFeed = async () => {
     try {
-      const auto = await fetch(`${API_BASE}/api/clinics/${clinicId}/automations`).then((r) => r.json());
+      const [auto, rec] = await Promise.all([
+        fetch(`${API_BASE}/api/clinics/${clinicId}/automations`).then((r) => r.json()),
+        fetch(`${API_BASE}/api/clinics/${clinicId}/records`).then((r) => r.json()),
+      ]);
       setEvents(auto.events || []);
       setQueue(auto.queue || []);
+      setAppointments(rec.appointments || []);
+      setPatients(rec.patients || []);
+      setDoctors(rec.doctors || []);
+      setChats(rec.chats || []);
+      if (!selectedFamilyId && rec.chats?.length) {
+        setSelectedFamilyId(rec.chats[0].family_account_id);
+      }
     } catch {}
   };
+
+  const loadThreadMessages = async (famId: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/clinics/${clinicId}/chats/${famId}/messages`).then((r) => r.json());
+      setSavedMessages(res.messages || []);
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (selectedFamilyId) loadThreadMessages(selectedFamilyId);
+  }, [selectedFamilyId, clinicId, events.length]);
 
   useEffect(() => {
     loadClinics();
@@ -241,6 +274,41 @@ export default function AutonomousClinicAgentPage() {
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          {/* Primary Navigation Tabs */}
+          <div
+            style={{
+              display: "flex",
+              background: "#070b14",
+              padding: 4,
+              borderRadius: 10,
+              border: "1px solid #1e293b",
+            }}
+          >
+            {[
+              { id: "agent", label: "Voice & AI Agent" },
+              { id: "chats", label: `Patient Chats (${chats.length})` },
+              { id: "records", label: `Records (${appointments.length})` },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setView(t.id as "agent" | "chats" | "records")}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: 7,
+                  border: "none",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  background: view === t.id ? "#1e293b" : "transparent",
+                  color: view === t.id ? "#38bdf8" : "#94a3b8",
+                }}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
           {/* Patient vs Staff Voice Mode Switch */}
           <div
             style={{
@@ -316,7 +384,132 @@ export default function AutonomousClinicAgentPage() {
         </div>
       </header>
 
-      {/* Main 2-Column Layout */}
+      {/* View 1: Voice & AI Agent | View 2: Patient Chats | View 3: Records & Actions */}
+      {view === "chats" ? (
+        <div style={{ display: "grid", gridTemplateColumns: "320px 1fr", gap: 20, height: 640 }}>
+          <section
+            style={{
+              background: "rgba(15, 23, 42, 0.72)",
+              border: "1px solid rgba(148, 163, 184, 0.14)",
+              borderRadius: 18,
+              padding: 16,
+              overflowY: "auto",
+            }}
+          >
+            <h2 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700 }}>All Patient Threads</h2>
+            {chats.length === 0 ? (
+              <p style={{ color: "#64748b", fontSize: 13 }}>Abhi koi patient chat save nahi hui hai.</p>
+            ) : (
+              chats.map((c) => (
+                <button
+                  key={c.family_account_id}
+                  type="button"
+                  onClick={() => setSelectedFamilyId(c.family_account_id)}
+                  style={{
+                    width: "100%",
+                    textAlign: "left",
+                    padding: "10px 12px",
+                    marginBottom: 8,
+                    borderRadius: 10,
+                    border: selectedFamilyId === c.family_account_id ? "1px solid #38bdf8" : "1px solid #1e293b",
+                    background: selectedFamilyId === c.family_account_id ? "rgba(56,189,248,0.1)" : "#070b14",
+                    color: "#f8fafc",
+                    cursor: "pointer",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, fontWeight: 600 }}>
+                    <span>{c.phone_e164}</span>
+                    {c.ai_paused && <span style={{ fontSize: 10, color: "#fbbf24" }}>PAUSED</span>}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#94a3b8", marginTop: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {c.last_message || "No messages yet"}
+                  </div>
+                </button>
+              ))
+            )}
+          </section>
+
+          <section
+            style={{
+              background: "rgba(15, 23, 42, 0.72)",
+              border: "1px solid rgba(148, 163, 184, 0.14)",
+              borderRadius: 18,
+              padding: 18,
+              overflowY: "auto",
+            }}
+          >
+            <h2 style={{ margin: "0 0 14px", fontSize: 15, fontWeight: 700 }}>Saved Conversation History</h2>
+            {savedMessages.length === 0 ? (
+              <p style={{ color: "#64748b", fontSize: 13 }}>Left side se kisi patient par click karein.</p>
+            ) : (
+              savedMessages.map((m) => (
+                <div key={m.id} style={{ marginBottom: 12, display: "flex", flexDirection: "column", alignItems: m.role === "user" ? "flex-end" : "flex-start" }}>
+                  <div
+                    style={{
+                      maxWidth: "80%",
+                      padding: "10px 14px",
+                      borderRadius: 12,
+                      fontSize: 13,
+                      whiteSpace: "pre-wrap",
+                      background: m.red_flag ? "rgba(127,29,29,0.8)" : m.role === "user" ? "#0284c7" : "#1e293b",
+                    }}
+                  >
+                    {m.content}
+                  </div>
+                  <span style={{ fontSize: 10, color: "#64748b", marginTop: 3 }}>
+                    {new Date(m.created_at).toLocaleString()}
+                  </span>
+                </div>
+              ))
+            )}
+          </section>
+        </div>
+      ) : view === "records" ? (
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
+          <section style={{ background: "rgba(15,23,42,0.72)", border: "1px solid rgba(148,163,184,0.14)", borderRadius: 18, padding: 18 }}>
+            <h2 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700 }}>Booked Appointments ({appointments.length})</h2>
+            {appointments.length === 0 ? (
+              <p style={{ color: "#64748b", fontSize: 13 }}>Abhi koi appointment booked nahi hai.</p>
+            ) : (
+              appointments.map((a) => (
+                <div key={a.id} style={{ padding: "10px 0", borderBottom: "1px solid #1e293b", fontSize: 13, display: "flex", justifyContent: "space-between" }}>
+                  <div>
+                    <div style={{ fontWeight: 600 }}>{a.patient_name} → {a.doctor_name}</div>
+                    <div style={{ fontSize: 11, color: "#94a3b8" }}>{new Date(a.slot_start).toLocaleString()} · ₹{a.fee_amount}</div>
+                  </div>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: "#34d399" }}>{a.status}</span>
+                </div>
+              ))
+            )}
+          </section>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+            <section style={{ background: "rgba(15,23,42,0.72)", border: "1px solid rgba(148,163,184,0.14)", borderRadius: 18, padding: 18 }}>
+              <h2 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700 }}>Registered Patients ({patients.length})</h2>
+              {patients.length === 0 ? (
+                <p style={{ color: "#64748b", fontSize: 13 }}>Abhi koi patient profile create nahi hua hai.</p>
+              ) : (
+                patients.map((p) => (
+                  <div key={p.id} style={{ padding: "8px 0", borderBottom: "1px solid #1e293b", fontSize: 13, display: "flex", justifyContent: "space-between" }}>
+                    <span><strong>{p.full_name}</strong> ({p.age_years || "-"}y, {p.gender || "-"})</span>
+                    <span style={{ color: "#94a3b8", fontSize: 12 }}>{p.phone_e164}</span>
+                  </div>
+                ))
+              )}
+            </section>
+
+            <section style={{ background: "rgba(15,23,42,0.72)", border: "1px solid rgba(148,163,184,0.14)", borderRadius: 18, padding: 18 }}>
+              <h2 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700 }}>Active Doctors ({doctors.length})</h2>
+              {doctors.map((d) => (
+                <div key={d.id} style={{ padding: "8px 0", borderBottom: "1px solid #1e293b", fontSize: 13, display: "flex", justifyContent: "space-between" }}>
+                  <span><strong>{d.name}</strong> · {d.specialty}</span>
+                  <span style={{ color: "#38bdf8" }}>₹{d.consultation_fee}</span>
+                </div>
+              ))}
+            </section>
+          </div>
+        </div>
+      ) : (
       <div style={{ display: "grid", gridTemplateColumns: "1.85fr 1fr", gap: 20 }}>
         {/* Left: Voice Studio + Live Agent Stream */}
         <section
@@ -654,6 +847,7 @@ export default function AutonomousClinicAgentPage() {
           </section>
         </div>
       </div>
+      )}
     </main>
   );
 }

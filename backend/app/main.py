@@ -239,3 +239,67 @@ async def list_recent_automations(clinic_id: UUID):
             """
         )
         return {"events": [dict(r) for r in events], "queue": [dict(r) for r in tokens]}
+
+
+@app.get("/api/clinics/{clinic_id}/records")
+async def get_clinic_records(clinic_id: UUID):
+    """Returns persistent appointments, patients, doctors, and patient chat threads."""
+    async with get_tenant_conn(clinic_id) as conn:
+        appointments = await conn.fetch(
+            """
+            SELECT a.id, a.slot_start, a.status, a.fee_amount, a.is_free_followup,
+                   p.full_name AS patient_name, d.name AS doctor_name
+            FROM appointments a
+            JOIN patients p ON p.id = a.patient_id
+            JOIN doctors d ON d.id = a.doctor_id
+            ORDER BY a.created_at DESC
+            LIMIT 30
+            """
+        )
+        patients = await conn.fetch(
+            """
+            SELECT p.id, p.full_name, p.age_years, p.gender, p.is_minor, fa.phone_e164
+            FROM patients p
+            LEFT JOIN family_accounts fa ON fa.id = p.family_account_id
+            ORDER BY p.created_at DESC
+            LIMIT 30
+            """
+        )
+        doctors = await conn.fetch(
+            "SELECT id, name, specialty, consultation_fee, followup_fee FROM doctors WHERE is_active = TRUE ORDER BY name"
+        )
+        chats = await conn.fetch(
+            """
+            SELECT fa.id AS family_account_id, fa.phone_e164,
+                   COALESCE(cs.ai_paused, FALSE) AS ai_paused,
+                   (SELECT content FROM chat_messages cm WHERE cm.family_account_id = fa.id ORDER BY cm.created_at DESC LIMIT 1) AS last_message,
+                   (SELECT created_at FROM chat_messages cm WHERE cm.family_account_id = fa.id ORDER BY cm.created_at DESC LIMIT 1) AS last_at
+            FROM family_accounts fa
+            LEFT JOIN conversation_sessions cs ON cs.family_account_id = fa.id AND cs.channel = 'whatsapp'
+            ORDER BY last_at DESC NULLS LAST, fa.created_at DESC
+            LIMIT 30
+            """
+        )
+        return {
+            "appointments": [dict(r) for r in appointments],
+            "patients": [dict(r) for r in patients],
+            "doctors": [dict(r) for r in doctors],
+            "chats": [dict(r) for r in chats],
+        }
+
+
+@app.get("/api/clinics/{clinic_id}/chats/{family_account_id}/messages")
+async def get_patient_chat_history(clinic_id: UUID, family_account_id: UUID):
+    """Returns full persistent chat history for a specific patient/family phone number."""
+    async with get_tenant_conn(clinic_id) as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id, role, content, red_flag, tool_trace_json, created_at
+            FROM chat_messages
+            WHERE family_account_id = $1
+            ORDER BY created_at ASC
+            LIMIT 100
+            """,
+            family_account_id,
+        )
+        return {"messages": [dict(r) for r in rows]}
