@@ -1,16 +1,15 @@
 import type { Metadata } from "next";
+import "./globals.css";
 
 export const metadata: Metadata = {
   title: "ConverseAI — Autonomous Clinic Voice & Automation Agent",
-  description: "Universal Healthcare AI Agent with Gemini Live Speech-to-Speech & Autonomous Clinic Workflows",
+  description: "Voice-First Healthcare AI Agent with Gemini Live Speech-to-Speech & Zero-Manual Workflows",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body style={{ fontFamily: "Inter, system-ui, sans-serif", margin: 0, background: "#070b14", color: "#e2e8f0" }}>
-        {children}
-      </body>
+      <body>{children}</body>
     </html>
   );
 }

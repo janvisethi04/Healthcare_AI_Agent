@@ -26,8 +26,18 @@ STRICT RULES:
 """
 
 
-def _build_tool_declarations() -> list[types.FunctionDeclaration]:
-    return [
+STAFF_PROMPT_ADDON = """
+STAFF VOICE MODE ENABLED:
+You are speaking with authorized clinic staff/owner. You can now ALSO execute:
+- `staff_onboard_clinic_or_doctor` (add new clinics, doctors, or treatments by voice)
+- `staff_manage_queue` (add walk-in tokens or mark tokens start/hold/done/skip by voice)
+- `staff_manage_handoffs` (list paused chats or resume AI for a patient phone)
+Execute staff commands immediately and confirm concisely.
+"""
+
+
+def _build_tool_declarations(role: str = "patient") -> list[types.FunctionDeclaration]:
+    decls = [
         types.FunctionDeclaration(
             name="get_doctors_and_treatments",
             description="Fetch active doctors, specialties, fees, and treatment catalog.",
@@ -160,9 +170,57 @@ def _build_tool_declarations() -> list[types.FunctionDeclaration]:
             },
         ),
     ]
+    if role == "staff":
+        decls.extend([
+            types.FunctionDeclaration(
+                name="staff_onboard_clinic_or_doctor",
+                description="Staff-only: create a new clinic, add a doctor, or add a treatment by voice.",
+                parameters_json_schema={
+                    "type": "object",
+                    "properties": {
+                        "clinic_name": {"type": "string"},
+                        "specialty_pack": {"type": "string"},
+                        "doctor_name": {"type": "string"},
+                        "doctor_specialty": {"type": "string"},
+                        "consultation_fee": {"type": "integer"},
+                        "treatment_name": {"type": "string"},
+                        "price_min": {"type": "integer"},
+                        "price_max": {"type": "integer"},
+                        "duration_mins": {"type": "integer"},
+                    },
+                },
+            ),
+            types.FunctionDeclaration(
+                name="staff_manage_queue",
+                description="Staff-only: add a walk-in token or update token status (add_walkin, start, hold, done, skip).",
+                parameters_json_schema={
+                    "type": "object",
+                    "required": ["action"],
+                    "properties": {
+                        "action": {"type": "string", "enum": ["add_walkin", "start", "hold", "done", "skip"]},
+                        "doctor_id": {"type": "string"},
+                        "walkin_name": {"type": "string"},
+                        "priority": {"type": "string", "enum": ["normal", "senior", "emergency"]},
+                        "token_number": {"type": "integer"},
+                    },
+                },
+            ),
+            types.FunctionDeclaration(
+                name="staff_manage_handoffs",
+                description="Staff-only: list paused chats or resume AI for a patient phone number.",
+                parameters_json_schema={
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["list", "resume"]},
+                        "phone_e164": {"type": "string"},
+                    },
+                },
+            ),
+        ])
+    return decls
 
 
-async def _dispatch_tool(ctx: SessionContext, name: str, args: dict[str, Any]) -> dict[str, Any]:
+async def _dispatch_tool(ctx: SessionContext, name: str, args: dict[str, Any], role: str = "patient") -> dict[str, Any]:
     if name == "get_doctors_and_treatments":
         return await agent_tools.get_doctors_and_treatments(ctx, **args)
     if name == "check_slots":
@@ -224,10 +282,28 @@ async def _dispatch_tool(ctx: SessionContext, name: str, args: dict[str, Any]) -
     if name == "search_clinic_faqs":
         faqs = await search_clinic_faqs(ctx.clinic_id, query=args["query"])
         return agent_tools.ok({"faqs": faqs})
+    if role == "staff":
+        if name == "staff_onboard_clinic_or_doctor":
+            return await agent_tools.staff_onboard_clinic_or_doctor(ctx, **args)
+        if name == "staff_manage_queue":
+            return await agent_tools.staff_manage_queue(
+                ctx,
+                action=args["action"],
+                doctor_id=UUID(args["doctor_id"]) if args.get("doctor_id") else None,
+                walkin_name=args.get("walkin_name"),
+                priority=args.get("priority", "normal"),
+                token_number=args.get("token_number"),
+            )
+        if name == "staff_manage_handoffs":
+            return await agent_tools.staff_manage_handoffs(
+                ctx,
+                action=args.get("action", "list"),
+                phone_e164=args.get("phone_e164"),
+            )
     return agent_tools.fail("UNKNOWN_TOOL", f"Unknown tool: {name}")
 
 
-async def handle_turn(clinic_id: UUID, phone_e164: str, user_message: str) -> dict[str, Any]:
+async def handle_turn(clinic_id: UUID, phone_e164: str, user_message: str, role: str = "patient") -> dict[str, Any]:
     async with get_system_conn() as conn:
         clinic = await conn.fetchrow(
             "SELECT id, name, specialty_pack, timezone, shadow_mode FROM clinics WHERE id = $1",
@@ -287,6 +363,8 @@ async def handle_turn(clinic_id: UUID, phone_e164: str, user_message: str) -> di
         timezone=clinic["timezone"],
         now_local=datetime.now().isoformat(timespec="minutes"),
     )
+    if role == "staff":
+        sys_prompt += STAFF_PROMPT_ADDON
 
     contents: list[Any] = []
     if session["rolling_summary"]:
@@ -295,7 +373,7 @@ async def handle_turn(clinic_id: UUID, phone_e164: str, user_message: str) -> di
 
     config = types.GenerateContentConfig(
         system_instruction=sys_prompt,
-        tools=[types.Tool(function_declarations=_build_tool_declarations())],
+        tools=[types.Tool(function_declarations=_build_tool_declarations(role=role))],
         temperature=0.2,
     )
 
@@ -314,7 +392,7 @@ async def handle_turn(clinic_id: UUID, phone_e164: str, user_message: str) -> di
         contents.append(response.candidates[0].content)
         tool_parts: list[types.Part] = []
         for fc in response.function_calls:
-            result = await _dispatch_tool(ctx, fc.name, dict(fc.args or {}))
+            result = await _dispatch_tool(ctx, fc.name, dict(fc.args or {}), role=role)
             tool_trace.append({"tool": fc.name, "ok": bool(result.get("ok"))})
             tool_parts.append(types.Part.from_function_response(name=fc.name, response=result))
         contents.append(types.Content(role="user", parts=tool_parts))

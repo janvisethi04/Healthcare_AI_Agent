@@ -85,12 +85,13 @@ class TestChatRequest(BaseModel):
     clinic_id: UUID = UUID("11111111-1111-1111-1111-111111111111")
     phone_e164: str = "+919999999999"
     message: str
+    role: str = "patient"
 
 
 @app.post("/api/test-chat")
 async def test_chat(req: TestChatRequest):
     """Test the full AI Agent + Supabase tools directly from Swagger without Meta WABA."""
-    return await handle_turn(req.clinic_id, req.phone_e164, req.message)
+    return await handle_turn(req.clinic_id, req.phone_e164, req.message, role=req.role)
 
 
 class WalkInRequest(BaseModel):
@@ -217,9 +218,9 @@ async def toggle_shadow_mode(clinic_id: UUID, req: ShadowToggle):
 
 @app.get("/api/clinics/{clinic_id}/automations")
 async def list_recent_automations(clinic_id: UUID):
-    """Live feed of autonomous AI actions (red flags, no-show recovery, handoffs)."""
+    """Live feed of autonomous AI actions (red flags, no-show recovery, handoffs) + today's queue."""
     async with get_tenant_conn(clinic_id) as conn:
-        rows = await conn.fetch(
+        events = await conn.fetch(
             """
             SELECT id, actor_type, event_type, payload_json, created_at
             FROM audit_logs
@@ -227,4 +228,14 @@ async def list_recent_automations(clinic_id: UUID):
             LIMIT 20
             """
         )
-        return {"events": [dict(r) for r in rows]}
+        tokens = await conn.fetch(
+            """
+            SELECT qt.id, qt.token_number, qt.walkin_name, qt.priority, qt.status, d.name AS doctor_name
+            FROM queue_tokens qt
+            JOIN doctors d ON d.id = qt.doctor_id
+            WHERE qt.queue_date = CURRENT_DATE
+            ORDER BY qt.token_number DESC
+            LIMIT 10
+            """
+        )
+        return {"events": [dict(r) for r in events], "queue": [dict(r) for r in tokens]}

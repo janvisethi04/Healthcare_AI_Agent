@@ -8,7 +8,7 @@ from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from google import genai
 from google.genai import types
 
-from app.agent.orchestrator import SYSTEM_PROMPT, _build_tool_declarations, _dispatch_tool
+from app.agent.orchestrator import STAFF_PROMPT_ADDON, SYSTEM_PROMPT, _build_tool_declarations, _dispatch_tool
 from app.agent.tools import SessionContext
 from app.core.config import settings
 from app.core.db import get_system_conn, get_tenant_conn
@@ -24,6 +24,7 @@ async def voice_live_ws(
     ws: WebSocket,
     clinic_id: UUID = Query(default=UUID("11111111-1111-1111-1111-111111111111")),
     phone: str = Query(default="+919999999999"),
+    role: str = Query(default="patient"),
 ):
     """
     Native Speech-to-Speech Voice Agent using Gemini Live API (v1alpha).
@@ -66,12 +67,14 @@ async def voice_live_ws(
         timezone=clinic["timezone"],
         now_local=datetime.now().isoformat(timespec="minutes"),
     ) + "\n7. VOICE MODE: Speak concisely in natural Hindi/Hinglish/English. Keep responses short for phone/voice."
+    if role == "staff":
+        sys_prompt += STAFF_PROMPT_ADDON
 
     client = genai.Client(api_key=settings.gemini_api_key, http_options={"api_version": "v1alpha"})
     config = types.LiveConnectConfig(
         response_modalities=[types.Modality.AUDIO],
         system_instruction=types.Content(parts=[types.Part.from_text(text=sys_prompt)]),
-        tools=[types.Tool(function_declarations=_build_tool_declarations())],
+        tools=[types.Tool(function_declarations=_build_tool_declarations(role=role))],
     )
 
     try:
@@ -104,7 +107,7 @@ async def voice_live_ws(
                     if tool_call and tool_call.function_calls:
                         fn_responses: list[types.FunctionResponse] = []
                         for fc in tool_call.function_calls:
-                            result = await _dispatch_tool(ctx, fc.name, dict(fc.args or {}))
+                            result = await _dispatch_tool(ctx, fc.name, dict(fc.args or {}), role=role)
                             fn_responses.append(
                                 types.FunctionResponse(id=fc.id, name=fc.name, response=result)
                             )

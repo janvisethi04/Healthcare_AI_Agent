@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import asyncpg
 
-from app.core.db import get_tenant_conn
+from app.core.db import get_system_conn, get_tenant_conn
 
 
 @dataclass(frozen=True)
@@ -510,3 +510,170 @@ async def handoff_to_human(
             json.dumps({"reason": reason, "summary": summary}),
         )
     return ok({"ai_paused": True})
+
+
+async def staff_onboard_clinic_or_doctor(
+    ctx: SessionContext,
+    clinic_name: str | None = None,
+    specialty_pack: str = "general_opd",
+    doctor_name: str | None = None,
+    doctor_specialty: str = "General",
+    consultation_fee: int = 500,
+    treatment_name: str | None = None,
+    price_min: int = 500,
+    price_max: int = 1500,
+    duration_mins: int = 20,
+) -> dict[str, Any]:
+    """Staff-only voice tool: create a clinic, doctor, or treatment by speaking."""
+    import re
+    target_clinic_id = ctx.clinic_id
+    created: dict[str, Any] = {}
+
+    if clinic_name:
+        slug = re.sub(r"[^a-z0-9]+", "-", clinic_name.lower()).strip("-")[:40] or "clinic"
+        async with get_system_conn() as conn:
+            target_clinic_id = await conn.fetchval(
+                """
+                INSERT INTO clinics (name, slug, specialty_pack, shadow_mode)
+                VALUES ($1, $2 || '-' || substr(gen_random_uuid()::text, 1, 6), $3, TRUE)
+                RETURNING id
+                """,
+                clinic_name, slug, specialty_pack,
+            )
+            created["clinic_id"] = str(target_clinic_id)
+            created["clinic_name"] = clinic_name
+
+    async with get_tenant_conn(target_clinic_id) as conn:
+        if doctor_name:
+            doc_id = await conn.fetchval(
+                """
+                INSERT INTO doctors (clinic_id, name, specialty, consultation_fee, followup_fee, avg_consult_mins)
+                VALUES ($1, $2, $3, $4, 0, 15)
+                RETURNING id
+                """,
+                target_clinic_id, doctor_name, doctor_specialty, consultation_fee,
+            )
+            created["doctor_id"] = str(doc_id)
+            created["doctor_name"] = doctor_name
+
+        if treatment_name:
+            tr_id = await conn.fetchval(
+                """
+                INSERT INTO treatments (clinic_id, name, category, price_min, price_max, duration_mins)
+                VALUES ($1, $2, $3, $4, $5, $6)
+                RETURNING id
+                """,
+                target_clinic_id, treatment_name, specialty_pack, price_min, price_max, duration_mins,
+            )
+            created["treatment_id"] = str(tr_id)
+            created["treatment_name"] = treatment_name
+
+        await conn.execute(
+            """
+            INSERT INTO audit_logs (clinic_id, actor_type, event_type, payload_json)
+            VALUES ($1, 'staff_voice', 'VOICE_ONBOARDING', $2::jsonb)
+            """,
+            target_clinic_id, json.dumps(created),
+        )
+    return ok(created)
+
+
+async def staff_manage_queue(
+    ctx: SessionContext,
+    action: str,
+    doctor_id: UUID | None = None,
+    walkin_name: str | None = None,
+    priority: str = "normal",
+    token_number: int | None = None,
+) -> dict[str, Any]:
+    """
+    Staff-only voice tool: add walk-in token or update token status
+    (action: 'add_walkin', 'start', 'hold', 'done', 'skip').
+    """
+    async with get_tenant_conn(ctx.clinic_id) as conn:
+        if not doctor_id:
+            doctor_id = await conn.fetchval("SELECT id FROM doctors WHERE is_active = TRUE ORDER BY name LIMIT 1")
+        if not doctor_id:
+            return fail("NO_DOCTOR", "Clinic mein koi active doctor nahi hai.")
+
+        if action == "add_walkin":
+            next_num = await conn.fetchval(
+                "SELECT COALESCE(MAX(token_number), 0) + 1 FROM queue_tokens WHERE doctor_id = $1 AND queue_date = CURRENT_DATE",
+                doctor_id,
+            )
+            prio = priority if priority in ("normal", "senior", "emergency") else "normal"
+            row = await conn.fetchrow(
+                """
+                INSERT INTO queue_tokens (clinic_id, doctor_id, token_number, walkin_name, priority)
+                VALUES ($1, $2, $3, $4, $5)
+                RETURNING id, token_number, walkin_name, priority, status
+                """,
+                ctx.clinic_id, doctor_id, next_num, walkin_name or "Walk-In Patient", prio,
+            )
+            await conn.execute(
+                "INSERT INTO audit_logs (clinic_id, actor_type, event_type, payload_json) VALUES ($1, 'staff_voice', 'VOICE_WALKIN_ADDED', $2::jsonb)",
+                ctx.clinic_id, json.dumps({"token_number": row["token_number"], "name": row["walkin_name"]}),
+            )
+            return ok({**dict(row), "id": str(row["id"])})
+
+        status_map = {
+            "start": "in_consultation",
+            "hold": "on_hold",
+            "done": "completed",
+            "skip": "skipped",
+        }
+        new_status = status_map.get(action)
+        if not new_status or token_number is None:
+            return fail("INVALID_QUEUE_CMD", "Valid action (add_walkin/start/hold/done/skip) aur token_number batayein.")
+
+        row = await conn.fetchrow(
+            """
+            UPDATE queue_tokens
+            SET status = $3::queue_status,
+                held_at = CASE WHEN $3 = 'on_hold' THEN now() ELSE held_at END,
+                started_at = CASE WHEN $3 = 'in_consultation' AND started_at IS NULL THEN now() ELSE started_at END,
+                completed_at = CASE WHEN $3 = 'completed' THEN now() ELSE completed_at END
+            WHERE doctor_id = $1 AND queue_date = CURRENT_DATE AND token_number = $2
+            RETURNING id, token_number, status
+            """,
+            doctor_id, token_number, new_status,
+        )
+        if not row:
+            return fail("TOKEN_NOT_FOUND", f"Token #{token_number} aaj ki queue mein nahi mila.")
+        await conn.execute(
+            "INSERT INTO audit_logs (clinic_id, actor_type, event_type, payload_json) VALUES ($1, 'staff_voice', 'VOICE_QUEUE_UPDATED', $2::jsonb)",
+            ctx.clinic_id, json.dumps({"token_number": token_number, "status": new_status}),
+        )
+        return ok({**dict(row), "id": str(row["id"])})
+
+
+async def staff_manage_handoffs(
+    ctx: SessionContext,
+    action: str = "list",
+    phone_e164: str | None = None,
+) -> dict[str, Any]:
+    """Staff-only voice tool: list paused chats or resume AI for a phone number."""
+    async with get_tenant_conn(ctx.clinic_id) as conn:
+        if action == "resume" and phone_e164:
+            updated = await conn.execute(
+                """
+                UPDATE conversation_sessions cs
+                SET ai_paused = FALSE, ai_paused_until = NULL
+                FROM family_accounts fa
+                WHERE cs.family_account_id = fa.id AND fa.phone_e164 = $1
+                """,
+                phone_e164,
+            )
+            return ok({"resumed": True, "phone_e164": phone_e164, "result": updated})
+
+        rows = await conn.fetch(
+            """
+            SELECT fa.phone_e164, cs.last_message_at
+            FROM conversation_sessions cs
+            JOIN family_accounts fa ON fa.id = cs.family_account_id
+            WHERE cs.ai_paused = TRUE
+            ORDER BY cs.last_message_at DESC
+            LIMIT 10
+            """
+        )
+        return ok({"paused_chats": [{**dict(r), "last_message_at": r["last_message_at"].isoformat()} for r in rows]})

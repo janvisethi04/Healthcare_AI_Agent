@@ -9,38 +9,48 @@ type Clinic = { id: string; name: string; specialty_pack: string; shadow_mode: b
 type ToolStep = { tool: string; ok: boolean };
 type ChatMsg = { role: "user" | "agent"; text: string; redFlag?: string; tools?: ToolStep[] };
 type AutoEvent = { id: string; event_type: string; actor_type: string; created_at: string };
+type QueueItem = { id: string; token_number: number; walkin_name: string | null; priority: string; status: string; doctor_name: string };
 
 const AUTOMATION_PIPELINES = [
-  { name: "Gemini Live Voice", desc: "Real-time 16kHz/24kHz speech-to-speech + mid-call booking", status: "LIVE" },
-  { name: "3s WhatsApp Debounce", desc: "Batches rapid messages into one clean AI turn", status: "ACTIVE" },
-  { name: "24h & 2h Reminders", desc: "Auto-dispatches WABA utility reminders", status: "ACTIVE" },
-  { name: "No-Show Recovery", desc: "Auto-detects missed slots (20m) & sends rebooking", status: "ACTIVE" },
-  { name: "108 Red-Flag Gate", desc: "Pre-LLM emergency escalation & staff alert", status: "ARMED" },
+  { name: "Gemini Live Voice", desc: "Speech-to-speech + mid-call DB tools", status: "LIVE" },
+  { name: "3s WhatsApp Debounce", desc: "Batches rapid messages into 1 turn", status: "ACTIVE" },
+  { name: "24h & 2h Reminders", desc: "Auto-sends WABA utility alerts", status: "ACTIVE" },
+  { name: "No-Show Recovery", desc: "20m missed slot -> instant rebook", status: "ACTIVE" },
+  { name: "108 Red-Flag Gate", desc: "Pre-LLM emergency escalation", status: "ARMED" },
+];
+
+const PATIENT_PROMPTS = [
+  "Dr. Sharma kaunse treatments karti hain aur fees kya hai?",
+  "Kal subah ka slot book karna hai",
+  "Mujhe chest pain ho raha hai",
+];
+
+const STAFF_PROMPTS = [
+  "Ramesh ka senior walk-in token bana do",
+  "Token 1 done mark karo",
+  "Naya clinic add karo Glow Skin Clinic, Dermatology, Dr. Kapoor fee 700",
+  "Paused chats batao",
 ];
 
 export default function AutonomousClinicAgentPage() {
+  const [role, setRole] = useState<"patient" | "staff">("patient");
   const [clinics, setClinics] = useState<Clinic[]>([]);
   const [clinicId, setClinicId] = useState<string>(DEFAULT_CLINIC_ID);
   const [events, setEvents] = useState<AutoEvent[]>([]);
+  const [queue, setQueue] = useState<QueueItem[]>([]);
   const [phone, setPhone] = useState("+919999999999");
   const [inputMsg, setInputMsg] = useState("");
   const [messages, setMessages] = useState<ChatMsg[]>([
     {
       role: "agent",
-      text: "Namaste! Main aapka Autonomous Clinic AI & Voice Agent hoon. Aap live voice call par baat kar sakte hain ya chat mein doctor, treatment, fees, aur slot booking test kar sakte hain.",
+      text: "Namaste! Main ConverseAI ka Autonomous Clinic & Voice Agent hoon.\n• Patient Mode mein appointment, doctor, fees ya emergency triage test karein.\n• Staff Voice Mode mein sirf bol kar naya clinic add karein, walk-in token banayein, ya queue update karein.",
     },
   ]);
   const [sending, setSending] = useState(false);
 
-  // Add Clinic Modal
-  const [showAddClinic, setShowAddClinic] = useState(false);
-  const [newClinicName, setNewClinicName] = useState("");
-  const [newSpecialty, setNewSpecialty] = useState("dermatology");
-  const [newDocName, setNewDocName] = useState("Dr. Kapoor");
-
   // Gemini Live Voice Call state
   const [liveCallActive, setLiveCallActive] = useState(false);
-  const [liveStatus, setLiveStatus] = useState<string>("Ready for Speech-to-Speech");
+  const [liveStatus, setLiveStatus] = useState<string>("Tap to start Gemini Live Speech-to-Speech");
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -53,10 +63,11 @@ export default function AutonomousClinicAgentPage() {
     } catch {}
   };
 
-  const refreshEvents = async () => {
+  const refreshLiveFeed = async () => {
     try {
       const auto = await fetch(`${API_BASE}/api/clinics/${clinicId}/automations`).then((r) => r.json());
       setEvents(auto.events || []);
+      setQueue(auto.queue || []);
     } catch {}
   };
 
@@ -65,8 +76,8 @@ export default function AutonomousClinicAgentPage() {
   }, []);
 
   useEffect(() => {
-    refreshEvents();
-    const id = setInterval(refreshEvents, 4000);
+    refreshLiveFeed();
+    const id = setInterval(refreshLiveFeed, 4000);
     return () => clearInterval(id);
   }, [clinicId]);
 
@@ -96,7 +107,7 @@ export default function AutonomousClinicAgentPage() {
     audioCtxRef.current?.close();
     audioCtxRef.current = null;
     setLiveCallActive(false);
-    setLiveStatus("Ready for Speech-to-Speech");
+    setLiveStatus("Tap to start Gemini Live Speech-to-Speech");
   };
 
   const toggleLiveCall = async () => {
@@ -107,7 +118,7 @@ export default function AutonomousClinicAgentPage() {
     try {
       setLiveStatus("Connecting Gemini Live...");
       const wsBase = API_BASE.replace(/^http/, "ws");
-      const ws = new WebSocket(`${wsBase}/ws/voice/live?clinic_id=${clinicId}&phone=${encodeURIComponent(phone)}`);
+      const ws = new WebSocket(`${wsBase}/ws/voice/live?clinic_id=${clinicId}&phone=${encodeURIComponent(phone)}&role=${role}`);
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
 
@@ -143,7 +154,7 @@ export default function AutonomousClinicAgentPage() {
           const msg = JSON.parse(ev.data);
           if (msg.type === "ready") {
             setLiveCallActive(true);
-            setLiveStatus("Speaking Live with Gemini 2.5");
+            setLiveStatus(`Live (${role === "staff" ? "Staff Voice" : "Patient Voice"}) Connected`);
           } else if (msg.type === "interrupted") {
             playNextTimeRef.current = ctx.currentTime;
           } else if (msg.type === "error") {
@@ -168,12 +179,12 @@ export default function AutonomousClinicAgentPage() {
       const res = await fetch(`${API_BASE}/api/test-chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ clinic_id: clinicId, phone_e164: phone, message: trimmed }),
+        body: JSON.stringify({ clinic_id: clinicId, phone_e164: phone, message: trimmed, role }),
       });
       const data = await res.json();
       const reply = data.reply || (data.ai_paused ? "[AI paused — escalated to clinic staff]" : "No reply");
       setMessages((prev) => [...prev, { role: "agent", text: reply, redFlag: data.red_flag, tools: data.tool_trace }]);
-      await refreshEvents();
+      await Promise.all([refreshLiveFeed(), loadClinics()]);
     } catch {
       setMessages((prev) => [...prev, { role: "agent", text: "Backend API se connect nahi ho pa raha." }]);
     } finally {
@@ -181,51 +192,112 @@ export default function AutonomousClinicAgentPage() {
     }
   };
 
-  const handleAddClinic = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newClinicName.trim()) return;
-    const res = await fetch(`${API_BASE}/api/clinics`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: newClinicName,
-        specialty_pack: newSpecialty,
-        doctor_name: newDocName,
-        doctor_specialty: newSpecialty,
-      }),
-    }).then((r) => r.json());
-    await loadClinics();
-    if (res.id) setClinicId(res.id);
-    setNewClinicName("");
-    setShowAddClinic(false);
-  };
-
   const currentClinic = clinics.find((c) => c.id === clinicId);
+  const prompts = role === "staff" ? STAFF_PROMPTS : PATIENT_PROMPTS;
 
   return (
-    <main style={{ maxWidth: 1180, margin: "0 auto", padding: "24px 20px" }}>
-      {/* Top Bar */}
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 22, flexWrap: "wrap", gap: 12 }}>
-        <div>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <span style={{ width: 10, height: 10, borderRadius: 999, background: "#10b981", boxShadow: "0 0 12px #10b981" }} />
-            <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700, letterSpacing: "-0.02em" }}>
-              ConverseAI · Autonomous Healthcare Agent
-            </h1>
+    <main style={{ maxWidth: 1240, margin: "0 auto", padding: "24px 20px" }}>
+      {/* Top Glass Header */}
+      <header
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: 20,
+          padding: "14px 18px",
+          borderRadius: 16,
+          background: "rgba(15, 23, 42, 0.72)",
+          backdropFilter: "blur(12px)",
+          border: "1px solid rgba(148, 163, 184, 0.14)",
+          flexWrap: "wrap",
+          gap: 12,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 10,
+              background: "linear-gradient(135deg, #10b981, #0ea5e9)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontWeight: 800,
+              color: "#022c22",
+              fontSize: 16,
+            }}
+          >
+            CA
           </div>
-          <p style={{ margin: "4px 0 0 20px", color: "#94a3b8", fontSize: 13 }}>
-            Gemini Live Speech-to-Speech · Multi-Clinic Brain · Zero-Manual Automation
-          </p>
+          <div>
+            <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700, letterSpacing: "-0.02em" }}>
+              ConverseAI · Autonomous Clinic Voice Agent
+            </h1>
+            <p style={{ margin: "2px 0 0", color: "#94a3b8", fontSize: 12 }}>
+              Gemini Live Speech-to-Speech · Zero-Manual Clinic Ops
+            </p>
+          </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          {/* Patient vs Staff Voice Mode Switch */}
+          <div
+            style={{
+              display: "flex",
+              background: "#070b14",
+              padding: 4,
+              borderRadius: 10,
+              border: "1px solid #1e293b",
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                if (liveCallActive) stopLiveCall();
+                setRole("patient");
+              }}
+              style={{
+                padding: "6px 12px",
+                borderRadius: 7,
+                border: "none",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+                background: role === "patient" ? "#0284c7" : "transparent",
+                color: role === "patient" ? "#fff" : "#94a3b8",
+              }}
+            >
+              Patient Mode
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (liveCallActive) stopLiveCall();
+                setRole("staff");
+              }}
+              style={{
+                padding: "6px 12px",
+                borderRadius: 7,
+                border: "none",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+                background: role === "staff" ? "#f59e0b" : "transparent",
+                color: role === "staff" ? "#0f172a" : "#94a3b8",
+              }}
+            >
+              Staff Voice Mode
+            </button>
+          </div>
+
           <select
             value={clinicId}
             onChange={(e) => setClinicId(e.target.value)}
             style={{
               padding: "8px 12px",
               borderRadius: 10,
-              background: "#111827",
+              background: "#070b14",
               color: "#f8fafc",
               border: "1px solid #1e293b",
               fontSize: 13,
@@ -241,114 +313,84 @@ export default function AutonomousClinicAgentPage() {
               ))
             )}
           </select>
-          <button
-            onClick={() => setShowAddClinic(!showAddClinic)}
-            style={{
-              padding: "8px 14px",
-              borderRadius: 10,
-              background: "#1e293b",
-              color: "#38bdf8",
-              border: "1px solid #334155",
-              cursor: "pointer",
-              fontSize: 13,
-              fontWeight: 600,
-            }}
-          >
-            + Add Clinic
-          </button>
         </div>
       </header>
 
-      {showAddClinic && (
-        <form
-          onSubmit={handleAddClinic}
-          style={{
-            background: "#111827",
-            border: "1px solid #1e293b",
-            borderRadius: 14,
-            padding: 16,
-            marginBottom: 20,
-            display: "flex",
-            gap: 10,
-            flexWrap: "wrap",
-          }}
-        >
-          <input
-            placeholder="Clinic Name (e.g. Glow Skin Clinic)"
-            value={newClinicName}
-            onChange={(e) => setNewClinicName(e.target.value)}
-            style={{ flex: 1, minWidth: 200, padding: 9, borderRadius: 8, background: "#070b14", color: "#fff", border: "1px solid #334155" }}
-          />
-          <select
-            value={newSpecialty}
-            onChange={(e) => setNewSpecialty(e.target.value)}
-            style={{ padding: 9, borderRadius: 8, background: "#070b14", color: "#fff", border: "1px solid #334155" }}
-          >
-            <option value="dental">Dental</option>
-            <option value="dermatology">Dermatology</option>
-            <option value="diagnostics">Diagnostics</option>
-            <option value="general_opd">General OPD</option>
-            <option value="pediatrics">Pediatrics</option>
-          </select>
-          <input
-            placeholder="Primary Doctor Name"
-            value={newDocName}
-            onChange={(e) => setNewDocName(e.target.value)}
-            style={{ padding: 9, borderRadius: 8, background: "#070b14", color: "#fff", border: "1px solid #334155" }}
-          />
-          <button
-            type="submit"
-            style={{ padding: "9px 18px", borderRadius: 8, border: "none", background: "#10b981", color: "#022c22", fontWeight: 700, cursor: "pointer" }}
-          >
-            Deploy Clinic Brain
-          </button>
-        </form>
-      )}
-
-      {/* Main 2-Column Agent + Automation Layout */}
-      <div style={{ display: "grid", gridTemplateColumns: "1.8fr 1fr", gap: 20 }}>
-        {/* Left: Live Voice Orb + Autonomous Agent Stream */}
+      {/* Main 2-Column Layout */}
+      <div style={{ display: "grid", gridTemplateColumns: "1.85fr 1fr", gap: 20 }}>
+        {/* Left: Voice Studio + Live Agent Stream */}
         <section
           style={{
-            background: "#0f172a",
-            border: "1px solid #1e293b",
-            borderRadius: 16,
-            padding: 18,
+            background: "rgba(15, 23, 42, 0.72)",
+            backdropFilter: "blur(12px)",
+            border: "1px solid rgba(148, 163, 184, 0.14)",
+            borderRadius: 18,
+            padding: 20,
             display: "flex",
             flexDirection: "column",
-            height: 600,
+            height: 640,
           }}
         >
-          {/* Voice Agent Header */}
+          {/* Voice Orb Studio Banner */}
           <div
             style={{
               display: "flex",
               justifyContent: "space-between",
               alignItems: "center",
-              padding: "12px 14px",
-              background: "#070b14",
-              borderRadius: 12,
-              border: "1px solid #1e293b",
-              marginBottom: 14,
+              padding: "16px 18px",
+              background: "linear-gradient(135deg, rgba(16,185,129,0.08), rgba(14,165,233,0.08))",
+              borderRadius: 14,
+              border: "1px solid rgba(56, 189, 248, 0.2)",
+              marginBottom: 16,
+              gap: 12,
+              flexWrap: "wrap",
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <div
-                style={{
-                  width: 38,
-                  height: 38,
-                  borderRadius: 999,
-                  background: liveCallActive
-                    ? "radial-gradient(circle, #34d399, #059669)"
-                    : "radial-gradient(circle, #38bdf8, #0284c7)",
-                  boxShadow: liveCallActive ? "0 0 22px #10b981" : "0 0 12px rgba(56,189,248,0.4)",
-                }}
-              />
+            <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+              <div style={{ position: "relative", width: 48, height: 48, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                {liveCallActive && (
+                  <span
+                    className="orb-ring"
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      borderRadius: 999,
+                      border: "2px solid #34d399",
+                    }}
+                  />
+                )}
+                <div
+                  className={liveCallActive ? "orb-live" : ""}
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: 999,
+                    background: liveCallActive
+                      ? "radial-gradient(circle at 30% 30%, #6ee7b7, #059669)"
+                      : role === "staff"
+                      ? "radial-gradient(circle at 30% 30%, #fcd34d, #d97706)"
+                      : "radial-gradient(circle at 30% 30%, #7dd3fc, #0284c7)",
+                    boxShadow: liveCallActive ? "0 0 24px rgba(16,185,129,0.6)" : "0 0 16px rgba(56,189,248,0.35)",
+                  }}
+                />
+              </div>
               <div>
-                <div style={{ fontSize: 14, fontWeight: 600 }}>
+                <div style={{ fontSize: 15, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
                   {currentClinic ? currentClinic.name : "Clinic Voice Agent"}
+                  <span
+                    style={{
+                      fontSize: 10,
+                      padding: "2px 8px",
+                      borderRadius: 999,
+                      background: role === "staff" ? "rgba(245,158,11,0.18)" : "rgba(56,189,248,0.18)",
+                      color: role === "staff" ? "#fbbf24" : "#38bdf8",
+                      border: `1px solid ${role === "staff" ? "rgba(245,158,11,0.35)" : "rgba(56,189,248,0.35)"}`,
+                    }}
+                  >
+                    {role === "staff" ? "STAFF VOICE" : "PATIENT VOICE"}
+                  </span>
                 </div>
-                <div style={{ fontSize: 12, color: liveCallActive ? "#34d399" : "#94a3b8" }}>{liveStatus}</div>
+                <div style={{ fontSize: 12, color: liveCallActive ? "#34d399" : "#94a3b8", marginTop: 2 }}>{liveStatus}</div>
               </div>
             </div>
 
@@ -356,21 +398,30 @@ export default function AutonomousClinicAgentPage() {
               <input
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                title="Patient Phone"
-                style={{ width: 125, padding: "6px 10px", borderRadius: 8, background: "#111827", color: "#e2e8f0", border: "1px solid #334155", fontSize: 12 }}
+                title="Active Phone"
+                style={{
+                  width: 128,
+                  padding: "8px 10px",
+                  borderRadius: 10,
+                  background: "#070b14",
+                  color: "#e2e8f0",
+                  border: "1px solid #334155",
+                  fontSize: 12,
+                }}
               />
               <button
                 type="button"
                 onClick={toggleLiveCall}
                 style={{
-                  padding: "8px 16px",
+                  padding: "10px 18px",
                   borderRadius: 10,
                   border: "none",
-                  background: liveCallActive ? "#ef4444" : "#10b981",
+                  background: liveCallActive ? "#ef4444" : "linear-gradient(135deg, #10b981, #06b6d4)",
                   color: liveCallActive ? "#fff" : "#022c22",
                   fontWeight: 700,
                   fontSize: 13,
                   cursor: "pointer",
+                  boxShadow: liveCallActive ? "0 0 18px rgba(239,68,68,0.4)" : "0 0 18px rgba(16,185,129,0.3)",
                 }}
               >
                 {liveCallActive ? "End Live Call" : "Start Gemini Live Call"}
@@ -378,10 +429,18 @@ export default function AutonomousClinicAgentPage() {
             </div>
           </div>
 
-          {/* Conversation + Live Tool Execution Trace */}
-          <div style={{ flex: 1, overflowY: "auto", padding: "6px 4px", marginBottom: 12 }}>
+          {/* Conversation Stream */}
+          <div style={{ flex: 1, overflowY: "auto", padding: "6px 6px", marginBottom: 12 }}>
             {messages.map((m, i) => (
-              <div key={i} style={{ marginBottom: 12, display: "flex", flexDirection: "column", alignItems: m.role === "user" ? "flex-end" : "flex-start" }}>
+              <div
+                key={i}
+                style={{
+                  marginBottom: 14,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: m.role === "user" ? "flex-end" : "flex-start",
+                }}
+              >
                 {m.tools && m.tools.length > 0 && (
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
                     {m.tools.map((t, idx) => (
@@ -389,9 +448,9 @@ export default function AutonomousClinicAgentPage() {
                         key={idx}
                         style={{
                           fontSize: 11,
-                          padding: "2px 8px",
+                          padding: "3px 9px",
                           borderRadius: 999,
-                          background: t.ok ? "rgba(16,185,129,0.15)" : "rgba(239,68,68,0.15)",
+                          background: t.ok ? "rgba(16,185,129,0.14)" : "rgba(239,68,68,0.14)",
                           color: t.ok ? "#34d399" : "#f87171",
                           border: `1px solid ${t.ok ? "rgba(16,185,129,0.35)" : "rgba(239,68,68,0.35)"}`,
                         }}
@@ -404,14 +463,18 @@ export default function AutonomousClinicAgentPage() {
                 <div
                   style={{
                     maxWidth: "82%",
-                    padding: "10px 14px",
-                    borderRadius: 12,
+                    padding: "12px 16px",
+                    borderRadius: 14,
                     fontSize: 14,
-                    lineHeight: 1.5,
+                    lineHeight: 1.55,
                     whiteSpace: "pre-wrap",
-                    background: m.redFlag ? "#450a0a" : m.role === "user" ? "#0284c7" : "#1e293b",
+                    background: m.redFlag
+                      ? "rgba(127, 29, 29, 0.8)"
+                      : m.role === "user"
+                      ? "linear-gradient(135deg, #0284c7, #2563eb)"
+                      : "rgba(30, 41, 59, 0.85)",
                     color: m.redFlag ? "#fecaca" : "#f8fafc",
-                    border: m.redFlag ? "1px solid #ef4444" : "none",
+                    border: m.redFlag ? "1px solid #ef4444" : "1px solid rgba(148,163,184,0.12)",
                   }}
                 >
                   {m.text}
@@ -420,23 +483,19 @@ export default function AutonomousClinicAgentPage() {
             ))}
           </div>
 
-          {/* Quick Triggers */}
+          {/* Role-Aware Sample Voice/Text Commands */}
           <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
-            {[
-              "Dr. Sharma kaunse treatments karti hain aur fees kya hai?",
-              "Kal subah ka slot book karna hai",
-              "Mujhe chest pain ho raha hai",
-            ].map((sample) => (
+            {prompts.map((sample) => (
               <button
                 key={sample}
                 type="button"
                 onClick={() => sendToAgent(sample)}
                 style={{
                   fontSize: 12,
-                  padding: "5px 10px",
+                  padding: "6px 11px",
                   borderRadius: 999,
-                  border: "1px solid #334155",
-                  background: "#111827",
+                  border: "1px solid rgba(148,163,184,0.2)",
+                  background: "rgba(7, 11, 20, 0.8)",
                   color: "#cbd5e1",
                   cursor: "pointer",
                 }}
@@ -454,13 +513,17 @@ export default function AutonomousClinicAgentPage() {
             style={{ display: "flex", gap: 8 }}
           >
             <input
-              placeholder="Agent ko command dein ya patient message test karein..."
+              placeholder={
+                role === "staff"
+                  ? "Staff Voice Command type karein (e.g. 'Ramesh ka walk-in token bana do')..."
+                  : "Patient message ya booking request type karein..."
+              }
               value={inputMsg}
               onChange={(e) => setInputMsg(e.target.value)}
               style={{
                 flex: 1,
-                padding: 11,
-                borderRadius: 10,
+                padding: "12px 14px",
+                borderRadius: 12,
                 background: "#070b14",
                 color: "#fff",
                 border: "1px solid #334155",
@@ -471,92 +534,125 @@ export default function AutonomousClinicAgentPage() {
               type="submit"
               disabled={sending}
               style={{
-                padding: "11px 20px",
-                borderRadius: 10,
+                padding: "12px 22px",
+                borderRadius: 12,
                 border: "none",
-                background: "#38bdf8",
+                background: "linear-gradient(135deg, #38bdf8, #0ea5e9)",
                 color: "#082f49",
                 fontWeight: 700,
                 cursor: "pointer",
               }}
             >
-              {sending ? "Thinking..." : "Send"}
+              {sending ? "Running..." : "Send"}
             </button>
           </form>
         </section>
 
-        {/* Right: Autonomous Automation Engine */}
-        <section
-          style={{
-            background: "#0f172a",
-            border: "1px solid #1e293b",
-            borderRadius: 16,
-            padding: 18,
-            display: "flex",
-            flexDirection: "column",
-            height: 600,
-          }}
-        >
-          <h2 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700, color: "#f8fafc" }}>
-            Autonomous Workflows (24/7)
-          </h2>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 18 }}>
-            {AUTOMATION_PIPELINES.map((p) => (
-              <div
-                key={p.name}
-                style={{
-                  padding: "9px 12px",
-                  borderRadius: 10,
-                  background: "#070b14",
-                  border: "1px solid #1e293b",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: 8,
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>{p.name}</div>
-                  <div style={{ fontSize: 11, color: "#94a3b8" }}>{p.desc}</div>
-                </div>
-                <span
+        {/* Right: Autonomous Pipelines + Live Queue & Execution Feed */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 16, height: 640 }}>
+          <section
+            style={{
+              background: "rgba(15, 23, 42, 0.72)",
+              backdropFilter: "blur(12px)",
+              border: "1px solid rgba(148, 163, 184, 0.14)",
+              borderRadius: 18,
+              padding: 16,
+            }}
+          >
+            <h2 style={{ margin: "0 0 10px", fontSize: 14, fontWeight: 700, color: "#f8fafc" }}>
+              Autonomous Pipelines (24/7)
+            </h2>
+            <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+              {AUTOMATION_PIPELINES.map((p) => (
+                <div
+                  key={p.name}
                   style={{
-                    fontSize: 10,
-                    fontWeight: 700,
-                    padding: "3px 7px",
-                    borderRadius: 999,
-                    background: "rgba(16,185,129,0.15)",
-                    color: "#34d399",
-                    whiteSpace: "nowrap",
+                    padding: "8px 11px",
+                    borderRadius: 10,
+                    background: "rgba(7, 11, 20, 0.85)",
+                    border: "1px solid #1e293b",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
                   }}
                 >
-                  {p.status}
-                </span>
-              </div>
-            ))}
-          </div>
-
-          <h3 style={{ margin: "0 0 8px", fontSize: 13, fontWeight: 600, color: "#94a3b8" }}>
-            Live Execution Feed
-          </h3>
-          <div style={{ flex: 1, overflowY: "auto", background: "#070b14", borderRadius: 10, padding: 10, border: "1px solid #1e293b" }}>
-            {events.length === 0 ? (
-              <p style={{ color: "#64748b", fontSize: 12, margin: 0 }}>
-                Waiting for live events (bookings, red flags, no-show recovery)...
-              </p>
-            ) : (
-              events.map((ev) => (
-                <div key={ev.id} style={{ padding: "7px 0", borderBottom: "1px solid #1e293b", fontSize: 12 }}>
-                  <div style={{ fontWeight: 600, color: "#38bdf8" }}>{ev.event_type}</div>
-                  <div style={{ color: "#64748b", fontSize: 11 }}>
-                    {ev.actor_type} · {new Date(ev.created_at).toLocaleTimeString()}
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600 }}>{p.name}</div>
+                    <div style={{ fontSize: 11, color: "#94a3b8" }}>{p.desc}</div>
                   </div>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      padding: "2px 8px",
+                      borderRadius: 999,
+                      background: "rgba(16,185,129,0.15)",
+                      color: "#34d399",
+                    }}
+                  >
+                    {p.status}
+                  </span>
                 </div>
-              ))
-            )}
-          </div>
-        </section>
+              ))}
+            </div>
+          </section>
+
+          <section
+            style={{
+              flex: 1,
+              background: "rgba(15, 23, 42, 0.72)",
+              backdropFilter: "blur(12px)",
+              border: "1px solid rgba(148, 163, 184, 0.14)",
+              borderRadius: 18,
+              padding: 16,
+              display: "flex",
+              flexDirection: "column",
+              overflow: "hidden",
+            }}
+          >
+            <h2 style={{ margin: "0 0 10px", fontSize: 14, fontWeight: 700, color: "#f8fafc" }}>
+              Live Queue & Execution Feed
+            </h2>
+            <div style={{ flex: 1, overflowY: "auto", paddingRight: 4 }}>
+              {queue.map((q) => (
+                <div
+                  key={q.id}
+                  style={{
+                    padding: "7px 10px",
+                    marginBottom: 6,
+                    borderRadius: 9,
+                    background: "rgba(56, 189, 248, 0.08)",
+                    border: "1px solid rgba(56, 189, 248, 0.2)",
+                    fontSize: 12,
+                    display: "flex",
+                    justifyContent: "space-between",
+                  }}
+                >
+                  <span>
+                    <strong>#{q.token_number}</strong> {q.walkin_name || "Patient"} ({q.priority})
+                  </span>
+                  <span style={{ color: "#38bdf8", fontWeight: 600 }}>{q.status}</span>
+                </div>
+              ))}
+
+              {events.length === 0 && queue.length === 0 ? (
+                <p style={{ color: "#64748b", fontSize: 12, margin: 0 }}>
+                  Voice ya chat command chalayein — live actions aur tokens yahan dikhenge.
+                </p>
+              ) : (
+                events.map((ev) => (
+                  <div key={ev.id} style={{ padding: "7px 2px", borderBottom: "1px solid #1e293b", fontSize: 12 }}>
+                    <div style={{ fontWeight: 600, color: "#34d399" }}>{ev.event_type}</div>
+                    <div style={{ color: "#64748b", fontSize: 11 }}>
+                      {ev.actor_type} · {new Date(ev.created_at).toLocaleTimeString()}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </div>
       </div>
     </main>
   );
