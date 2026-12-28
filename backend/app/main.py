@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from app.agent.orchestrator import handle_turn
-from app.channels.voice import router as voice_router
+from app.channels.voice_live import router as voice_live_router
 from app.channels.whatsapp import router as whatsapp_router
 from app.core.db import close_db_pool, get_system_conn, get_tenant_conn, init_db_pool
 from app.workers.debounce_worker import run_debounce_loop
@@ -33,7 +33,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(whatsapp_router)
-app.include_router(voice_router)
+app.include_router(voice_live_router)
 
 
 @app.get("/health")

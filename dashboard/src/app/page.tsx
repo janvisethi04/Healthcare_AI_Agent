@@ -34,13 +34,16 @@ export default function ClinicAgentHome() {
   const [messages, setMessages] = useState<ChatMsg[]>([
     {
       role: "agent",
-      text: "Namaste! Main Arogya Care Clinic ka AI & Voice Agent hoon. Aap doctor, treatments, fees, ya appointment booking ke baare mein bol kar ya likh kar pooch sakte hain.",
+      text: "Namaste! Main Arogya Care Clinic ka AI & Voice Agent hoon. Aap Live Voice Call start karke ya chat mein doctor, treatments, fees, ya appointment booking ke baare mein pooch sakte hain.",
     },
   ]);
   const [sending, setSending] = useState(false);
-  const [listening, setListening] = useState(false);
-  const [voiceReply, setVoiceReply] = useState(true);
-  const recognitionRef = useRef<any>(null);
+  const [liveCallActive, setLiveCallActive] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<string>("");
+  const wsRef = useRef<WebSocket | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const playNextTimeRef = useRef<number>(0);
 
   useEffect(() => {
     fetch(`${API_BASE}/api/clinics/${DEMO_CLINIC_ID}/doctors`)
@@ -71,13 +74,92 @@ export default function ClinicAgentHome() {
     return () => clearInterval(id);
   }, [selectedDoctor]);
 
-  const speakText = (text: string) => {
-    if (!voiceReply || typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = "en-IN";
-    utter.rate = 1.02;
-    window.speechSynthesis.speak(utter);
+  const playPcm24k = (arrayBuffer: ArrayBuffer) => {
+    const ctx = audioCtxRef.current;
+    if (!ctx) return;
+    const int16 = new Int16Array(arrayBuffer);
+    const float32 = new Float32Array(int16.length);
+    for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32768;
+
+    const buffer = ctx.createBuffer(1, float32.length, 24000);
+    buffer.getChannelData(0).set(float32);
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(ctx.destination);
+
+    const startAt = Math.max(ctx.currentTime, playNextTimeRef.current);
+    src.start(startAt);
+    playNextTimeRef.current = startAt + buffer.duration;
+  };
+
+  const stopLiveCall = () => {
+    wsRef.current?.close();
+    wsRef.current = null;
+    micStreamRef.current?.getTracks().forEach((t) => t.stop());
+    micStreamRef.current = null;
+    audioCtxRef.current?.close();
+    audioCtxRef.current = null;
+    setLiveCallActive(false);
+    setLiveStatus("");
+  };
+
+  const toggleLiveCall = async () => {
+    if (liveCallActive) {
+      stopLiveCall();
+      return;
+    }
+    try {
+      setLiveStatus("Connecting Gemini Live...");
+      const wsBase = API_BASE.replace(/^http/, "ws");
+      const ws = new WebSocket(`${wsBase}/ws/voice/live?clinic_id=${DEMO_CLINIC_ID}&phone=${encodeURIComponent(phone)}`);
+      ws.binaryType = "arraybuffer";
+      wsRef.current = ws;
+
+      const ctx = new AudioContext({ sampleRate: 16000 });
+      audioCtxRef.current = ctx;
+      playNextTimeRef.current = ctx.currentTime;
+
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStreamRef.current = stream;
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+
+      processor.onaudioprocess = (e) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const input = e.inputBuffer.getChannelData(0);
+        const pcm16 = new Int16Array(input.length);
+        for (let i = 0; i < input.length; i++) {
+          const s = Math.max(-1, Math.min(1, input[i]));
+          pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        ws.send(pcm16.buffer);
+      };
+
+      source.connect(processor);
+      processor.connect(ctx.destination);
+
+      ws.onmessage = (ev) => {
+        if (ev.data instanceof ArrayBuffer) {
+          playPcm24k(ev.data);
+          return;
+        }
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "ready") {
+            setLiveCallActive(true);
+            setLiveStatus("Live Speech-to-Speech Connected");
+          } else if (msg.type === "interrupted") {
+            playNextTimeRef.current = ctx.currentTime;
+          } else if (msg.type === "error") {
+            setLiveStatus(`Error: ${msg.message}`);
+          }
+        } catch {}
+      };
+      ws.onclose = () => stopLiveCall();
+    } catch (err) {
+      setLiveStatus("Mic permission ya backend connection fail hua.");
+      stopLiveCall();
+    }
   };
 
   const sendToAgent = async (textToSend: string) => {
@@ -95,40 +177,12 @@ export default function ClinicAgentHome() {
       const data = await res.json();
       const reply = data.reply || (data.ai_paused ? "[AI paused — routed to human staff]" : "No reply");
       setMessages((prev) => [...prev, { role: "agent", text: reply, redFlag: data.red_flag }]);
-      speakText(reply);
       await refreshAll();
     } catch {
       setMessages((prev) => [...prev, { role: "agent", text: "Backend se connect nahi ho pa raha. Check karein ki API :8000 par chal rahi hai." }]);
     } finally {
       setSending(false);
     }
-  };
-
-  const toggleMic = () => {
-    if (typeof window === "undefined") return;
-    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRec) {
-      alert("Aapka browser Voice Mic support nahi karta. Chrome ya Edge use karein.");
-      return;
-    }
-    if (listening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setListening(false);
-      return;
-    }
-    const rec = new SpeechRec();
-    rec.lang = "en-IN";
-    rec.interimResults = false;
-    rec.onresult = (event: any) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || "";
-      setListening(false);
-      if (transcript) sendToAgent(transcript);
-    };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
-    recognitionRef.current = rec;
-    setListening(true);
-    rec.start();
   };
 
   const addWalkIn = async (e: React.FormEvent) => {
@@ -234,10 +288,25 @@ export default function ClinicAgentHome() {
                   style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #cbd5e1", fontSize: 13 }}
                 />
               </div>
-              <label style={{ fontSize: 13, display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
-                <input type="checkbox" checked={voiceReply} onChange={(e) => setVoiceReply(e.target.checked)} />
-                Voice Reply (TTS)
-              </label>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {liveStatus && <span style={{ fontSize: 12, color: "#15803d", fontWeight: 600 }}>{liveStatus}</span>}
+                <button
+                  type="button"
+                  onClick={toggleLiveCall}
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: 8,
+                    border: "none",
+                    background: liveCallActive ? "#dc2626" : "#16a34a",
+                    color: "#fff",
+                    cursor: "pointer",
+                    fontSize: 13,
+                    fontWeight: 600,
+                  }}
+                >
+                  {liveCallActive ? "End Live Voice Call" : "Start Gemini Live Call"}
+                </button>
+              </div>
             </div>
 
             <div style={{ flex: 1, overflowY: "auto", padding: 10, background: "#f8fafc", borderRadius: 8, marginBottom: 12 }}>
@@ -292,23 +361,8 @@ export default function ClinicAgentHome() {
               }}
               style={{ display: "flex", gap: 8 }}
             >
-              <button
-                type="button"
-                onClick={toggleMic}
-                style={{
-                  padding: "10px 14px",
-                  borderRadius: 8,
-                  border: "none",
-                  background: listening ? "#dc2626" : "#e2e8f0",
-                  color: listening ? "#fff" : "#0f172a",
-                  cursor: "pointer",
-                  fontWeight: 600,
-                }}
-              >
-                {listening ? "Listening..." : "Mic"}
-              </button>
               <input
-                placeholder="Bol kar ya likh kar poochein..."
+                placeholder="Ya chat mein type karein..."
                 value={inputMsg}
                 onChange={(e) => setInputMsg(e.target.value)}
                 style={{ flex: 1, padding: 10, borderRadius: 8, border: "1px solid #cbd5e1" }}
