@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+
+backend/.venv/
+backend/**/__pycache__/
+*.pyc
+*.egg-info/
+
+dashboard/node_modules/
+dashboard/.next/
+dashboard/out/
