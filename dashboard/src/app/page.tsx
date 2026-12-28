@@ -229,24 +229,22 @@ export default function AutonomousClinicAgentPage() {
   const prompts = role === "staff" ? STAFF_PROMPTS : PATIENT_PROMPTS;
 
   return (
-    <main style={{ maxWidth: 1240, margin: "0 auto", padding: "24px 20px" }}>
-      {/* Top Glass Header */}
-      <header
+    <div style={{ display: "flex", minHeight: "100vh", maxWidth: 1440, margin: "0 auto" }}>
+      {/* Left Sidebar Navigation */}
+      <aside
         style={{
+          width: 250,
+          flexShrink: 0,
+          padding: "22px 16px",
+          background: "rgba(10, 15, 28, 0.88)",
+          backdropFilter: "blur(14px)",
+          borderRight: "1px solid rgba(148, 163, 184, 0.12)",
           display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          marginBottom: 20,
-          padding: "14px 18px",
-          borderRadius: 16,
-          background: "rgba(15, 23, 42, 0.72)",
-          backdropFilter: "blur(12px)",
-          border: "1px solid rgba(148, 163, 184, 0.14)",
-          flexWrap: "wrap",
-          gap: 12,
+          flexDirection: "column",
+          gap: 22,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <div
             style={{
               width: 36,
@@ -258,67 +256,54 @@ export default function AutonomousClinicAgentPage() {
               justifyContent: "center",
               fontWeight: 800,
               color: "#022c22",
-              fontSize: 16,
+              fontSize: 15,
+              flexShrink: 0,
             }}
           >
             CA
           </div>
           <div>
-            <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700, letterSpacing: "-0.02em" }}>
-              ConverseAI · Autonomous Clinic Voice Agent
-            </h1>
-            <p style={{ margin: "2px 0 0", color: "#94a3b8", fontSize: 12 }}>
-              Gemini Live Speech-to-Speech · Zero-Manual Clinic Ops
-            </p>
+            <div style={{ fontSize: 15, fontWeight: 700, letterSpacing: "-0.02em" }}>ConverseAI</div>
+            <div style={{ fontSize: 11, color: "#94a3b8" }}>Autonomous Clinic Agent</div>
           </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          {/* Primary Navigation Tabs */}
-          <div
-            style={{
-              display: "flex",
-              background: "#070b14",
-              padding: 4,
-              borderRadius: 10,
-              border: "1px solid #1e293b",
-            }}
-          >
-            {[
-              { id: "agent", label: "Voice & AI Agent" },
-              { id: "chats", label: `Patient Chats (${chats.length})` },
-              { id: "records", label: `Records (${appointments.length})` },
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setView(t.id as "agent" | "chats" | "records")}
-                style={{
-                  padding: "6px 12px",
-                  borderRadius: 7,
-                  border: "none",
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: "pointer",
-                  background: view === t.id ? "#1e293b" : "transparent",
-                  color: view === t.id ? "#38bdf8" : "#94a3b8",
-                }}
-              >
-                {t.label}
-              </button>
-            ))}
+        <nav style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <div style={{ fontSize: 10, fontWeight: 700, color: "#64748b", letterSpacing: "0.06em", padding: "0 8px 4px" }}>
+            WORKSPACE
           </div>
+          {[
+            { id: "agent", label: "Voice & AI Agent" },
+            { id: "chats", label: `Patient Chats (${chats.length})` },
+            { id: "records", label: `Records (${appointments.length})` },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setView(t.id as "agent" | "chats" | "records")}
+              style={{
+                width: "100%",
+                textAlign: "left",
+                padding: "10px 12px",
+                borderRadius: 10,
+                border: view === t.id ? "1px solid rgba(56,189,248,0.3)" : "1px solid transparent",
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: "pointer",
+                background: view === t.id ? "rgba(56, 189, 248, 0.12)" : "transparent",
+                color: view === t.id ? "#38bdf8" : "#cbd5e1",
+              }}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
 
-          {/* Patient vs Staff Voice Mode Switch */}
-          <div
-            style={{
-              display: "flex",
-              background: "#070b14",
-              padding: 4,
-              borderRadius: 10,
-              border: "1px solid #1e293b",
-            }}
-          >
+        <div>
+          <div style={{ fontSize: 10, fontWeight: 700, color: "#64748b", letterSpacing: "0.06em", padding: "0 4px 6px" }}>
+            VOICE & AGENT MODE
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, background: "#070b14", padding: 6, borderRadius: 12, border: "1px solid #1e293b" }}>
             <button
               type="button"
               onClick={() => {
@@ -326,12 +311,13 @@ export default function AutonomousClinicAgentPage() {
                 setRole("patient");
               }}
               style={{
-                padding: "6px 12px",
-                borderRadius: 7,
+                padding: "8px 10px",
+                borderRadius: 8,
                 border: "none",
                 fontSize: 12,
                 fontWeight: 600,
                 cursor: "pointer",
+                textAlign: "left",
                 background: role === "patient" ? "#0284c7" : "transparent",
                 color: role === "patient" ? "#fff" : "#94a3b8",
               }}
@@ -345,12 +331,13 @@ export default function AutonomousClinicAgentPage() {
                 setRole("staff");
               }}
               style={{
-                padding: "6px 12px",
-                borderRadius: 7,
+                padding: "8px 10px",
+                borderRadius: 8,
                 border: "none",
                 fontSize: 12,
                 fontWeight: 600,
                 cursor: "pointer",
+                textAlign: "left",
                 background: role === "staff" ? "#f59e0b" : "transparent",
                 color: role === "staff" ? "#0f172a" : "#94a3b8",
               }}
@@ -358,17 +345,23 @@ export default function AutonomousClinicAgentPage() {
               Staff Voice Mode
             </button>
           </div>
+        </div>
 
+        <div style={{ marginTop: "auto" }}>
+          <div style={{ fontSize: 10, fontWeight: 700, color: "#64748b", letterSpacing: "0.06em", padding: "0 4px 6px" }}>
+            ACTIVE CLINIC BRAIN
+          </div>
           <select
             value={clinicId}
             onChange={(e) => setClinicId(e.target.value)}
             style={{
-              padding: "8px 12px",
+              width: "100%",
+              padding: "9px 10px",
               borderRadius: 10,
               background: "#070b14",
               color: "#f8fafc",
               border: "1px solid #1e293b",
-              fontSize: 13,
+              fontSize: 12,
             }}
           >
             {clinics.length === 0 ? (
@@ -382,7 +375,10 @@ export default function AutonomousClinicAgentPage() {
             )}
           </select>
         </div>
-      </header>
+      </aside>
+
+      {/* Main Content Area */}
+      <main style={{ flex: 1, padding: "22px 24px", minWidth: 0 }}>
 
       {/* View 1: Voice & AI Agent | View 2: Patient Chats | View 3: Records & Actions */}
       {view === "chats" ? (
@@ -848,6 +844,7 @@ export default function AutonomousClinicAgentPage() {
         </div>
       </div>
       )}
-    </main>
+      </main>
+    </div>
   );
 }
