@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:8000";
 const DEMO_CLINIC_ID = "11111111-1111-1111-1111-111111111111";
@@ -14,15 +14,33 @@ type Token = {
   status: "waiting" | "on_hold" | "in_consultation" | "completed" | "skipped";
 };
 type PausedChat = { id: string; phone_e164: string; last_message_at: string };
+type ChatMsg = { role: "user" | "agent"; text: string; redFlag?: string };
+type AutoEvent = { id: string; event_type: string; actor_type: string; created_at: string };
 
-export default function ReceptionistDeskPage() {
+export default function ClinicAgentHome() {
+  const [tab, setTab] = useState<"agent" | "desk">("agent");
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [selectedDoctor, setSelectedDoctor] = useState<string>("");
   const [tokens, setTokens] = useState<Token[]>([]);
   const [inbox, setInbox] = useState<PausedChat[]>([]);
+  const [events, setEvents] = useState<AutoEvent[]>([]);
   const [walkinName, setWalkinName] = useState("");
   const [priority, setPriority] = useState<"normal" | "senior" | "emergency">("normal");
   const [shadowMode, setShadowMode] = useState(true);
+
+  // AI & Voice Agent state
+  const [phone, setPhone] = useState("+919999999999");
+  const [inputMsg, setInputMsg] = useState("");
+  const [messages, setMessages] = useState<ChatMsg[]>([
+    {
+      role: "agent",
+      text: "Namaste! Main Arogya Care Clinic ka AI & Voice Agent hoon. Aap doctor, treatments, fees, ya appointment booking ke baare mein bol kar ya likh kar pooch sakte hain.",
+    },
+  ]);
+  const [sending, setSending] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [voiceReply, setVoiceReply] = useState(true);
+  const recognitionRef = useRef<any>(null);
 
   useEffect(() => {
     fetch(`${API_BASE}/api/clinics/${DEMO_CLINIC_ID}/doctors`)
@@ -34,21 +52,84 @@ export default function ReceptionistDeskPage() {
       .catch(() => {});
   }, []);
 
-  const refreshQueueAndInbox = async () => {
+  const refreshAll = async () => {
     if (selectedDoctor) {
       const q = await fetch(`${API_BASE}/api/clinics/${DEMO_CLINIC_ID}/queue?doctor_id=${selectedDoctor}`).then((r) => r.json());
       setTokens(q.tokens || []);
     }
-    const inb = await fetch(`${API_BASE}/api/clinics/${DEMO_CLINIC_ID}/inbox`).then((r) => r.json());
+    const [inb, auto] = await Promise.all([
+      fetch(`${API_BASE}/api/clinics/${DEMO_CLINIC_ID}/inbox`).then((r) => r.json()),
+      fetch(`${API_BASE}/api/clinics/${DEMO_CLINIC_ID}/automations`).then((r) => r.json()),
+    ]);
     setInbox(inb.conversations || []);
+    setEvents(auto.events || []);
   };
 
-  // 5-second reliable polling for rush-hour clinic desk
   useEffect(() => {
-    refreshQueueAndInbox().catch(() => {});
-    const id = setInterval(() => refreshQueueAndInbox().catch(() => {}), 5000);
+    refreshAll().catch(() => {});
+    const id = setInterval(() => refreshAll().catch(() => {}), 5000);
     return () => clearInterval(id);
   }, [selectedDoctor]);
+
+  const speakText = (text: string) => {
+    if (!voiceReply || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = "en-IN";
+    utter.rate = 1.02;
+    window.speechSynthesis.speak(utter);
+  };
+
+  const sendToAgent = async (textToSend: string) => {
+    const trimmed = textToSend.trim();
+    if (!trimmed || sending) return;
+    setMessages((prev) => [...prev, { role: "user", text: trimmed }]);
+    setInputMsg("");
+    setSending(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/test-chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clinic_id: DEMO_CLINIC_ID, phone_e164: phone, message: trimmed }),
+      });
+      const data = await res.json();
+      const reply = data.reply || (data.ai_paused ? "[AI paused — routed to human staff]" : "No reply");
+      setMessages((prev) => [...prev, { role: "agent", text: reply, redFlag: data.red_flag }]);
+      speakText(reply);
+      await refreshAll();
+    } catch {
+      setMessages((prev) => [...prev, { role: "agent", text: "Backend se connect nahi ho pa raha. Check karein ki API :8000 par chal rahi hai." }]);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const toggleMic = () => {
+    if (typeof window === "undefined") return;
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      alert("Aapka browser Voice Mic support nahi karta. Chrome ya Edge use karein.");
+      return;
+    }
+    if (listening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setListening(false);
+      return;
+    }
+    const rec = new SpeechRec();
+    rec.lang = "en-IN";
+    rec.interimResults = false;
+    rec.onresult = (event: any) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || "";
+      setListening(false);
+      if (transcript) sendToAgent(transcript);
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    setListening(true);
+    rec.start();
+  };
 
   const addWalkIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -60,7 +141,7 @@ export default function ReceptionistDeskPage() {
     });
     setWalkinName("");
     setPriority("normal");
-    await refreshQueueAndInbox();
+    await refreshAll();
   };
 
   const updateStatus = async (tokenId: string, status: Token["status"]) => {
@@ -69,12 +150,12 @@ export default function ReceptionistDeskPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status }),
     });
-    await refreshQueueAndInbox();
+    await refreshAll();
   };
 
   const resumeAI = async (sessionId: string) => {
     await fetch(`${API_BASE}/api/clinics/${DEMO_CLINIC_ID}/inbox/${sessionId}/resume`, { method: "POST" });
-    await refreshQueueAndInbox();
+    await refreshAll();
   };
 
   const toggleShadow = async () => {
@@ -88,112 +169,265 @@ export default function ReceptionistDeskPage() {
   };
 
   return (
-    <main style={{ maxWidth: 1000, margin: "0 auto", padding: 24 }}>
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
+    <main style={{ maxWidth: 1080, margin: "0 auto", padding: 24 }}>
+      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20, flexWrap: "wrap", gap: 12 }}>
         <div>
-          <h1 style={{ margin: 0, fontSize: 22 }}>Clinic AI — Receptionist Desk</h1>
-          <p style={{ margin: "4px 0 0", color: "#475569", fontSize: 14 }}>Auto-refreshing every 5 seconds</p>
+          <h1 style={{ margin: 0, fontSize: 22 }}>Universal Clinic AI & Voice Agent</h1>
+          <p style={{ margin: "4px 0 0", color: "#475569", fontSize: 13 }}>
+            Autonomous Booking · Voice & WhatsApp · 24h/2h Reminders · No-Show Recovery
+          </p>
         </div>
-        <button
-          onClick={toggleShadow}
-          style={{
-            padding: "8px 14px",
-            borderRadius: 8,
-            border: "1px solid #cbd5e1",
-            background: shadowMode ? "#fef3c7" : "#dcfce7",
-            cursor: "pointer",
-            fontWeight: 600,
-          }}
-        >
-          {shadowMode ? "Shadow Mode: ON (Safe Test)" : "Live Mode: ON"}
-        </button>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button
+            onClick={() => setTab("agent")}
+            style={{
+              padding: "8px 14px",
+              borderRadius: 8,
+              border: "1px solid #cbd5e1",
+              background: tab === "agent" ? "#0f172a" : "#fff",
+              color: tab === "agent" ? "#fff" : "#0f172a",
+              cursor: "pointer",
+              fontWeight: 600,
+            }}
+          >
+            AI & Voice Agent
+          </button>
+          <button
+            onClick={() => setTab("desk")}
+            style={{
+              padding: "8px 14px",
+              borderRadius: 8,
+              border: "1px solid #cbd5e1",
+              background: tab === "desk" ? "#0f172a" : "#fff",
+              color: tab === "desk" ? "#fff" : "#0f172a",
+              cursor: "pointer",
+              fontWeight: 600,
+            }}
+          >
+            Receptionist Desk ({tokens.length})
+          </button>
+          <button
+            onClick={toggleShadow}
+            style={{
+              padding: "8px 14px",
+              borderRadius: 8,
+              border: "1px solid #cbd5e1",
+              background: shadowMode ? "#fef3c7" : "#dcfce7",
+              cursor: "pointer",
+              fontWeight: 600,
+            }}
+          >
+            {shadowMode ? "Shadow: ON" : "Live: ON"}
+          </button>
+        </div>
       </header>
 
-      <section style={{ background: "#fff", padding: 16, borderRadius: 12, border: "1px solid #e2e8f0", marginBottom: 20 }}>
-        <form onSubmit={addWalkIn} style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-          <select
-            value={selectedDoctor}
-            onChange={(e) => setSelectedDoctor(e.target.value)}
-            style={{ padding: 8, borderRadius: 8, border: "1px solid #cbd5e1" }}
-          >
-            {doctors.map((d) => (
-              <option key={d.id} value={d.id}>{d.name} ({d.specialty})</option>
-            ))}
-          </select>
-          <input
-            placeholder="Walk-In Patient Name"
-            value={walkinName}
-            onChange={(e) => setWalkinName(e.target.value)}
-            style={{ flex: 1, minWidth: 180, padding: 8, borderRadius: 8, border: "1px solid #cbd5e1" }}
-          />
-          <select
-            value={priority}
-            onChange={(e) => setPriority(e.target.value as Token["priority"])}
-            style={{ padding: 8, borderRadius: 8, border: "1px solid #cbd5e1" }}
-          >
-            <option value="normal">Normal</option>
-            <option value="senior">Senior Citizen</option>
-            <option value="emergency">Emergency</option>
-          </select>
-          <button
-            type="submit"
-            style={{ padding: "8px 16px", borderRadius: 8, border: "none", background: "#0f172a", color: "#fff", cursor: "pointer" }}
-          >
-            + 1-Click Walk-In
-          </button>
-        </form>
-      </section>
+      {tab === "agent" ? (
+        <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 20 }}>
+          <section style={{ background: "#fff", padding: 16, borderRadius: 12, border: "1px solid #e2e8f0", display: "flex", flexDirection: "column", height: 540 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 13, color: "#475569" }}>Patient Phone:</span>
+                <input
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid #cbd5e1", fontSize: 13 }}
+                />
+              </div>
+              <label style={{ fontSize: 13, display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                <input type="checkbox" checked={voiceReply} onChange={(e) => setVoiceReply(e.target.checked)} />
+                Voice Reply (TTS)
+              </label>
+            </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 20 }}>
-        <section style={{ background: "#fff", padding: 16, borderRadius: 12, border: "1px solid #e2e8f0" }}>
-          <h2 style={{ marginTop: 0, fontSize: 17 }}>Live OPD Queue</h2>
-          {tokens.length === 0 ? (
-            <p style={{ color: "#64748b" }}>No tokens in queue today.</p>
-          ) : (
-            tokens.map((t) => (
-              <div
-                key={t.id}
+            <div style={{ flex: 1, overflowY: "auto", padding: 10, background: "#f8fafc", borderRadius: 8, marginBottom: 12 }}>
+              {messages.map((m, i) => (
+                <div
+                  key={i}
+                  style={{
+                    marginBottom: 10,
+                    display: "flex",
+                    justifyContent: m.role === "user" ? "flex-end" : "flex-start",
+                  }}
+                >
+                  <div
+                    style={{
+                      maxWidth: "80%",
+                      padding: "10px 14px",
+                      borderRadius: 12,
+                      fontSize: 14,
+                      whiteSpace: "pre-wrap",
+                      background: m.redFlag ? "#fee2e2" : m.role === "user" ? "#0f172a" : "#fff",
+                      color: m.redFlag ? "#991b1b" : m.role === "user" ? "#fff" : "#0f172a",
+                      border: m.role === "agent" ? "1px solid #e2e8f0" : "none",
+                    }}
+                  >
+                    {m.text}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
+              {[
+                "Dr. Sharma kaunse treatments karti hain aur fees kya hai?",
+                "Kal subah ka slot book karna hai",
+                "Mujhe chest pain ho raha hai",
+              ].map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  onClick={() => sendToAgent(sample)}
+                  style={{ fontSize: 12, padding: "4px 10px", borderRadius: 999, border: "1px solid #cbd5e1", background: "#f8fafc", cursor: "pointer" }}
+                >
+                  {sample}
+                </button>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendToAgent(inputMsg);
+              }}
+              style={{ display: "flex", gap: 8 }}
+            >
+              <button
+                type="button"
+                onClick={toggleMic}
                 style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  padding: "10px 0",
-                  borderBottom: "1px solid #f1f5f9",
+                  padding: "10px 14px",
+                  borderRadius: 8,
+                  border: "none",
+                  background: listening ? "#dc2626" : "#e2e8f0",
+                  color: listening ? "#fff" : "#0f172a",
+                  cursor: "pointer",
+                  fontWeight: 600,
                 }}
               >
-                <div>
-                  <strong>#{t.token_number}</strong> {t.walkin_name || "Booked Patient"}{" "}
-                  <span style={{ fontSize: 12, padding: "2px 6px", borderRadius: 6, background: "#f1f5f9" }}>
-                    {t.priority} · {t.status}
-                  </span>
-                </div>
-                <div style={{ display: "flex", gap: 6 }}>
-                  <button onClick={() => updateStatus(t.id, "in_consultation")}>Start</button>
-                  <button onClick={() => updateStatus(t.id, "on_hold")}>Hold</button>
-                  <button onClick={() => updateStatus(t.id, "completed")}>Done</button>
-                  <button onClick={() => updateStatus(t.id, "skipped")}>Skip</button>
-                </div>
-              </div>
-            ))
-          )}
-        </section>
+                {listening ? "Listening..." : "Mic"}
+              </button>
+              <input
+                placeholder="Bol kar ya likh kar poochein..."
+                value={inputMsg}
+                onChange={(e) => setInputMsg(e.target.value)}
+                style={{ flex: 1, padding: 10, borderRadius: 8, border: "1px solid #cbd5e1" }}
+              />
+              <button
+                type="submit"
+                disabled={sending}
+                style={{ padding: "10px 18px", borderRadius: 8, border: "none", background: "#0f172a", color: "#fff", cursor: "pointer" }}
+              >
+                {sending ? "..." : "Send"}
+              </button>
+            </form>
+          </section>
 
-        <section style={{ background: "#fff", padding: 16, borderRadius: 12, border: "1px solid #e2e8f0" }}>
-          <h2 style={{ marginTop: 0, fontSize: 17 }}>Human Takeover Inbox</h2>
-          {inbox.length === 0 ? (
-            <p style={{ color: "#64748b" }}>No paused chats.</p>
-          ) : (
-            inbox.map((c) => (
-              <div key={c.id} style={{ padding: "10px 0", borderBottom: "1px solid #f1f5f9" }}>
-                <div style={{ fontWeight: 600 }}>{c.phone_e164}</div>
-                <button onClick={() => resumeAI(c.id)} style={{ marginTop: 6 }}>
-                  Resume AI
-                </button>
-              </div>
-            ))
-          )}
-        </section>
-      </div>
+          <section style={{ background: "#fff", padding: 16, borderRadius: 12, border: "1px solid #e2e8f0", height: 540, overflowY: "auto" }}>
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>Autonomous Activity Log</h2>
+            {events.length === 0 ? (
+              <p style={{ color: "#64748b", fontSize: 13 }}>Abhi koi background automation event nahi aaya.</p>
+            ) : (
+              events.map((ev) => (
+                <div key={ev.id} style={{ padding: "8px 0", borderBottom: "1px solid #f1f5f9", fontSize: 13 }}>
+                  <div style={{ fontWeight: 600 }}>{ev.event_type}</div>
+                  <div style={{ color: "#64748b", fontSize: 12 }}>
+                    {ev.actor_type} · {new Date(ev.created_at).toLocaleTimeString()}
+                  </div>
+                </div>
+              ))
+            )}
+          </section>
+        </div>
+      ) : (
+        <>
+          <section style={{ background: "#fff", padding: 16, borderRadius: 12, border: "1px solid #e2e8f0", marginBottom: 20 }}>
+            <form onSubmit={addWalkIn} style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+              <select
+                value={selectedDoctor}
+                onChange={(e) => setSelectedDoctor(e.target.value)}
+                style={{ padding: 8, borderRadius: 8, border: "1px solid #cbd5e1" }}
+              >
+                {doctors.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name} ({d.specialty})</option>
+                ))}
+              </select>
+              <input
+                placeholder="Walk-In Patient Name"
+                value={walkinName}
+                onChange={(e) => setWalkinName(e.target.value)}
+                style={{ flex: 1, minWidth: 180, padding: 8, borderRadius: 8, border: "1px solid #cbd5e1" }}
+              />
+              <select
+                value={priority}
+                onChange={(e) => setPriority(e.target.value as Token["priority"])}
+                style={{ padding: 8, borderRadius: 8, border: "1px solid #cbd5e1" }}
+              >
+                <option value="normal">Normal</option>
+                <option value="senior">Senior Citizen</option>
+                <option value="emergency">Emergency</option>
+              </select>
+              <button
+                type="submit"
+                style={{ padding: "8px 16px", borderRadius: 8, border: "none", background: "#0f172a", color: "#fff", cursor: "pointer" }}
+              >
+                + 1-Click Walk-In
+              </button>
+            </form>
+          </section>
+
+          <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 20 }}>
+            <section style={{ background: "#fff", padding: 16, borderRadius: 12, border: "1px solid #e2e8f0" }}>
+              <h2 style={{ marginTop: 0, fontSize: 17 }}>Live OPD Queue</h2>
+              {tokens.length === 0 ? (
+                <p style={{ color: "#64748b" }}>No tokens in queue today.</p>
+              ) : (
+                tokens.map((t) => (
+                  <div
+                    key={t.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      padding: "10px 0",
+                      borderBottom: "1px solid #f1f5f9",
+                    }}
+                  >
+                    <div>
+                      <strong>#{t.token_number}</strong> {t.walkin_name || "Booked Patient"}{" "}
+                      <span style={{ fontSize: 12, padding: "2px 6px", borderRadius: 6, background: "#f1f5f9" }}>
+                        {t.priority} · {t.status}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button onClick={() => updateStatus(t.id, "in_consultation")}>Start</button>
+                      <button onClick={() => updateStatus(t.id, "on_hold")}>Hold</button>
+                      <button onClick={() => updateStatus(t.id, "completed")}>Done</button>
+                      <button onClick={() => updateStatus(t.id, "skipped")}>Skip</button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </section>
+
+            <section style={{ background: "#fff", padding: 16, borderRadius: 12, border: "1px solid #e2e8f0" }}>
+              <h2 style={{ marginTop: 0, fontSize: 17 }}>Human Takeover Inbox</h2>
+              {inbox.length === 0 ? (
+                <p style={{ color: "#64748b" }}>No paused chats.</p>
+              ) : (
+                inbox.map((c) => (
+                  <div key={c.id} style={{ padding: "10px 0", borderBottom: "1px solid #f1f5f9" }}>
+                    <div style={{ fontWeight: 600 }}>{c.phone_e164}</div>
+                    <button onClick={() => resumeAI(c.id)} style={{ marginTop: 6 }}>
+                      Resume AI
+                    </button>
+                  </div>
+                ))
+              )}
+            </section>
+          </div>
+        </>
+      )}
     </main>
   );
 }

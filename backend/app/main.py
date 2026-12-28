@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from app.agent.orchestrator import handle_turn
+from app.channels.voice import router as voice_router
 from app.channels.whatsapp import router as whatsapp_router
 from app.core.db import close_db_pool, get_system_conn, get_tenant_conn, init_db_pool
 from app.workers.debounce_worker import run_debounce_loop
@@ -32,6 +33,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(whatsapp_router)
+app.include_router(voice_router)
 
 
 @app.get("/health")
@@ -171,3 +173,18 @@ async def toggle_shadow_mode(clinic_id: UUID, req: ShadowToggle):
     async with get_system_conn() as conn:
         await conn.execute("UPDATE clinics SET shadow_mode = $2 WHERE id = $1", clinic_id, req.shadow_mode)
         return {"shadow_mode": req.shadow_mode}
+
+
+@app.get("/api/clinics/{clinic_id}/automations")
+async def list_recent_automations(clinic_id: UUID):
+    """Live feed of autonomous AI actions (red flags, no-show recovery, handoffs)."""
+    async with get_tenant_conn(clinic_id) as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id, actor_type, event_type, payload_json, created_at
+            FROM audit_logs
+            ORDER BY created_at DESC
+            LIMIT 20
+            """
+        )
+        return {"events": [dict(r) for r in rows]}
