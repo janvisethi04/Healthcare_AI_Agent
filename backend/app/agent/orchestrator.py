@@ -300,6 +300,7 @@ async def handle_turn(clinic_id: UUID, phone_e164: str, user_message: str) -> di
     )
 
     reply_text = ""
+    tool_trace: list[dict[str, Any]] = []
     for _ in range(5):
         response = client.models.generate_content(
             model="gemini-3.5-flash-lite",
@@ -314,7 +315,8 @@ async def handle_turn(clinic_id: UUID, phone_e164: str, user_message: str) -> di
         tool_parts: list[types.Part] = []
         for fc in response.function_calls:
             result = await _dispatch_tool(ctx, fc.name, dict(fc.args or {}))
+            tool_trace.append({"tool": fc.name, "ok": bool(result.get("ok"))})
             tool_parts.append(types.Part.from_function_response(name=fc.name, response=result))
         contents.append(types.Content(role="user", parts=tool_parts))
 
-    return {"reply": reply_text, "shadow_mode": clinic["shadow_mode"]}
+    return {"reply": reply_text, "shadow_mode": clinic["shadow_mode"], "tool_trace": tool_trace}

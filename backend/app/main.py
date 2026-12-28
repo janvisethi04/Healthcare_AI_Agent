@@ -41,6 +41,46 @@ async def health():
     return {"status": "ok"}
 
 
+class CreateClinicRequest(BaseModel):
+    name: str
+    specialty_pack: str = "general_opd"
+    doctor_name: str = "Dr. Sharma"
+    doctor_specialty: str = "General Physician"
+    consultation_fee: int = 500
+
+
+@app.get("/api/clinics")
+async def list_clinics():
+    async with get_system_conn() as conn:
+        rows = await conn.fetch("SELECT id, name, specialty_pack, shadow_mode FROM clinics ORDER BY created_at ASC")
+        return {"clinics": [dict(r) for r in rows]}
+
+
+@app.post("/api/clinics")
+async def create_clinic(req: CreateClinicRequest):
+    """1-click universal clinic onboarding (creates clinic + default doctor)."""
+    import re
+    slug = re.sub(r"[^a-z0-9]+", "-", req.name.lower()).strip("-")[:40]
+    async with get_system_conn() as conn:
+        clinic_id = await conn.fetchval(
+            """
+            INSERT INTO clinics (name, slug, specialty_pack, shadow_mode)
+            VALUES ($1, $2 || '-' || substr(gen_random_uuid()::text, 1, 6), $3, TRUE)
+            RETURNING id
+            """,
+            req.name, slug or "clinic", req.specialty_pack,
+        )
+    async with get_tenant_conn(clinic_id) as conn:
+        await conn.execute(
+            """
+            INSERT INTO doctors (clinic_id, name, specialty, consultation_fee, followup_fee, avg_consult_mins)
+            VALUES ($1, $2, $3, $4, 0, 15)
+            """,
+            clinic_id, req.doctor_name, req.doctor_specialty, req.consultation_fee,
+        )
+    return {"id": str(clinic_id), "name": req.name, "specialty_pack": req.specialty_pack}
+
+
 class TestChatRequest(BaseModel):
     clinic_id: UUID = UUID("11111111-1111-1111-1111-111111111111")
     phone_e164: str = "+919999999999"
