@@ -428,16 +428,17 @@ export default function LightModeConverseAgent() {
           </div>
 
           {/* Conversation Transcript */}
-          <div style={{ flex: 1, minHeight: 160, maxHeight: 210, overflowY: "auto", padding: "4px 2px", marginBottom: 10 }}>
+          <div className="smooth-scroll" style={{ flex: 1, minHeight: 170, maxHeight: 220, overflowY: "auto", padding: "6px 4px", marginBottom: 10 }}>
             {messages.map((m, i) => (
               <div
                 key={i}
                 style={{
                   marginBottom: 8,
-                  padding: "8px 11px",
+                  padding: "9px 12px",
                   borderRadius: 10,
-                  fontSize: 12,
-                  lineHeight: 1.45,
+                  fontSize: 12.5,
+                  lineHeight: 1.5,
+                  wordBreak: "break-word",
                   background: m.redFlag ? "#fef2f2" : m.role === "user" ? "#f1f5f9" : "#f0fdfa",
                   border: m.redFlag ? "1px solid #fca5a5" : m.role === "user" ? "1px solid #e2e8f0" : "1px solid #99f6e4",
                   color: "#0f172a",
@@ -587,27 +588,31 @@ export default function LightModeConverseAgent() {
           </div>
 
           {/* 11 Built-In AI Agent Tools Grid */}
-          <div style={{ fontSize: 11, fontWeight: 700, color: "#475569", marginBottom: 8 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: "#475569", letterSpacing: "0.03em", marginBottom: 8 }}>
             11 BUILT-IN AI AGENT TOOLS
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 7, marginBottom: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8, marginBottom: 12 }}>
             {BUILTIN_TOOLS.map((t) => {
               const isHighlighted = activeTool === t.key;
               return (
                 <div
                   key={t.key}
                   style={{
-                    padding: "8px 9px",
+                    padding: "9px 10px",
                     borderRadius: 10,
                     background: isHighlighted ? "#ecfdf5" : "#f8fafc",
                     border: isHighlighted ? "1.5px solid #10b981" : "1px solid #e2e8f0",
                     fontSize: 11,
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    minHeight: 54,
                   }}
                 >
-                  <div style={{ fontWeight: 700, color: "#0f172a", marginBottom: 2 }}>
+                  <div style={{ fontWeight: 700, color: "#0f172a", lineHeight: 1.3 }}>
                     {t.icon} {t.title}
                   </div>
-                  <div style={{ fontSize: 10, color: isHighlighted ? "#059669" : "#64748b", fontWeight: 600 }}>
+                  <div style={{ fontSize: 10, color: isHighlighted ? "#059669" : "#64748b", fontWeight: 600, marginTop: 4 }}>
                     {isHighlighted ? "Executed Live ✓" : t.sub}
                   </div>
                 </div>
@@ -665,7 +670,7 @@ export default function LightModeConverseAgent() {
           </div>
 
           {/* Vertical Timeline */}
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10, marginBottom: 12 }}>
+          <div className="smooth-scroll" style={{ flex: 1, display: "flex", flexDirection: "column", gap: 9, marginBottom: 12, overflowY: "auto", paddingRight: 2 }}>
             {PIPELINE_TIMELINE.map((p) => (
               <div
                 key={p.title}
