@@ -291,7 +291,6 @@ export default function LightModeConverseAgent() {
             <span className="live-dot" style={{ width: 7, height: 7, borderRadius: 99, background: "#10b981" }} />
             LIVE AGENT ACTIVE
           </div>
-          <div>Gemini 2.5 Live Audio (16kHz in / 24kHz out) · Queue: {queue.length} · Appts: {appointments.length}</div>
         </div>
 
         {/* Right Controls */}
