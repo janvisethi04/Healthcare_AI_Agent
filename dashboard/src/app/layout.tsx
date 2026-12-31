@@ -11,6 +11,9 @@ const inter = Inter({
 export const metadata: Metadata = {
   title: "ConverseAI — Autonomous Clinic Voice & Automation Agent",
   description: "Voice-First Healthcare AI Agent with Gemini Live Speech-to-Speech & Zero-Manual Workflows",
+  icons: {
+    icon: "/favicon.jpg",
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -98,16 +98,9 @@ export default function ConnectedClinicDashboard() {
           gap: 18,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 3, padding: "6px 8px", borderRadius: 10, background: "#f0fdfa", border: "1px solid #99f6e4" }}>
-            {[9, 16, 12, 18, 10].map((h, i) => (
-              <span key={i} style={{ width: 3, height: h, borderRadius: 99, background: i % 2 === 0 ? "#0d9488" : "#0284c7" }} />
-            ))}
-          </div>
-          <div>
-            <div style={{ fontSize: 16, fontWeight: 800, color: "#0f172a", letterSpacing: "-0.02em" }}>ConverseAI</div>
-            <div style={{ fontSize: 11, color: "#64748b", fontWeight: 500 }}>Clinic Records & Ops</div>
-          </div>
+        <div>
+          <img src="/logo.png" alt="ConverseAI" style={{ height: 28, width: "auto", display: "block", marginBottom: 4 }} />
+          <div style={{ fontSize: 11, color: "#64748b", fontWeight: 500 }}>Clinic Records & Ops</div>
         </div>
 
         <Link

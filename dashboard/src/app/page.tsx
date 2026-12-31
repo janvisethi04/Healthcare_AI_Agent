@@ -251,19 +251,12 @@ export default function LightModeConverseAgent() {
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 3, padding: "6px 8px", borderRadius: 10, background: "#f0fdfa", border: "1px solid #99f6e4" }}>
-            {[10, 18, 13, 20, 11].map((h, i) => (
-              <span key={i} style={{ width: 3, height: h, borderRadius: 99, background: i % 2 === 0 ? "#0d9488" : "#0284c7" }} />
-            ))}
-          </div>
+          <img src="/logo.png" alt="ConverseAI" style={{ height: 30, width: "auto", display: "block" }} />
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span style={{ fontWeight: 800, fontSize: 17, color: "#0f172a", letterSpacing: "-0.02em" }}>ConverseAI</span>
-              <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 6, background: "#f1f5f9", color: "#475569", border: "1px solid #cbd5e1" }}>
-                AUTONOMOUS VOICE AGENT
-              </span>
-            </div>
-            <div style={{ fontSize: 11, color: "#64748b" }}>clinic.theconverseai.com</div>
+            <span style={{ fontSize: 10, fontWeight: 700, padding: "3px 8px", borderRadius: 6, background: "#f1f5f9", color: "#475569", border: "1px solid #cbd5e1" }}>
+              AUTONOMOUS VOICE AGENT
+            </span>
+            <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>clinic.theconverseai.com</div>
           </div>
         </div>
 
