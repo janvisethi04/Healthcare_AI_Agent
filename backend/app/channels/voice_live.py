@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import uuid
 from datetime import datetime
@@ -27,10 +28,10 @@ async def voice_live_ws(
     role: str = Query(default="patient"),
 ):
     """
-    Native Speech-to-Speech Voice Agent using Gemini Live API (v1alpha).
-    - Receives 16kHz Int16 PCM audio from browser/client WebSocket
-    - Streams 24kHz Int16 PCM audio back from Gemini Live
-    - Executes Supabase clinic tools live mid-call
+    Low-latency Speech-to-Speech Voice Agent using Gemini Live API (v1alpha).
+    - Streams 16kHz Int16 PCM audio in, 24kHz Int16 PCM audio out
+    - Emits live transcriptions + `tool_executed` events so the Dashboard updates live
+    - Persists voice transcripts to `chat_messages`
     """
     await ws.accept()
 
@@ -66,7 +67,7 @@ async def voice_live_ws(
         specialty_pack=clinic["specialty_pack"],
         timezone=clinic["timezone"],
         now_local=datetime.now().isoformat(timespec="minutes"),
-    ) + "\n7. VOICE MODE: Speak concisely in natural Hindi/Hinglish/English. Keep responses short for phone/voice."
+    ) + "\n7. VOICE MODE: Reply immediately in crisp, short Hindi/Hinglish/English sentences (1-2 sentences max)."
     if role == "staff":
         sys_prompt += STAFF_PROMPT_ADDON
 
@@ -75,7 +76,21 @@ async def voice_live_ws(
         response_modalities=[types.Modality.AUDIO],
         system_instruction=types.Content(parts=[types.Part.from_text(text=sys_prompt)]),
         tools=[types.Tool(function_declarations=_build_tool_declarations(role=role))],
+        input_audio_transcription=types.AudioTranscriptionConfig(),
+        output_audio_transcription=types.AudioTranscriptionConfig(),
     )
+
+    async def save_voice_msg(msg_role: str, text: str, trace: list[dict] | None = None):
+        if not text.strip():
+            return
+        async with get_tenant_conn(clinic_id) as conn:
+            await conn.execute(
+                """
+                INSERT INTO chat_messages (clinic_id, family_account_id, role, content, tool_trace_json)
+                VALUES ($1, $2, $3, $4, $5::jsonb)
+                """,
+                clinic_id, family_id, msg_role, text.strip(), json.dumps(trace or []),
+            )
 
     try:
         async with client.aio.live.connect(model=LIVE_MODEL, config=config) as session:
@@ -95,19 +110,45 @@ async def voice_live_ws(
                     pass
 
             async def gemini_to_client():
+                user_buf: list[str] = []
+                agent_buf: list[str] = []
+                turn_tools: list[dict] = []
+
                 async for response in session.receive():
                     if response.data:
                         await ws.send_bytes(response.data)
 
-                    server_content = getattr(response, "server_content", None)
-                    if server_content and getattr(server_content, "interrupted", False):
-                        await ws.send_json({"type": "interrupted"})
+                    sc = getattr(response, "server_content", None)
+                    if sc:
+                        if getattr(sc, "interrupted", False):
+                            await ws.send_json({"type": "interrupted"})
+                        in_tr = getattr(sc, "input_transcription", None)
+                        if in_tr and getattr(in_tr, "text", None):
+                            user_buf.append(in_tr.text)
+                        out_tr = getattr(sc, "output_transcription", None)
+                        if out_tr and getattr(out_tr, "text", None):
+                            agent_buf.append(out_tr.text)
+                        if getattr(sc, "turn_complete", False):
+                            u_text = "".join(user_buf).strip()
+                            a_text = "".join(agent_buf).strip()
+                            if u_text:
+                                await ws.send_json({"type": "transcript", "role": "user", "text": u_text})
+                                await save_voice_msg("user", u_text)
+                            if a_text:
+                                await ws.send_json({"type": "transcript", "role": "agent", "text": a_text, "tools": turn_tools})
+                                await save_voice_msg("agent", a_text, turn_tools)
+                            user_buf.clear()
+                            agent_buf.clear()
+                            turn_tools = []
 
                     tool_call = getattr(response, "tool_call", None)
                     if tool_call and tool_call.function_calls:
                         fn_responses: list[types.FunctionResponse] = []
                         for fc in tool_call.function_calls:
                             result = await _dispatch_tool(ctx, fc.name, dict(fc.args or {}), role=role)
+                            step = {"tool": fc.name, "ok": bool(result.get("ok"))}
+                            turn_tools.append(step)
+                            await ws.send_json({"type": "tool_executed", **step})
                             fn_responses.append(
                                 types.FunctionResponse(id=fc.id, name=fc.name, response=result)
                             )
@@ -115,7 +156,7 @@ async def voice_live_ws(
 
             t1 = asyncio.create_task(client_to_gemini())
             t2 = asyncio.create_task(gemini_to_client())
-            done, pending = await asyncio.wait([t1, t2], return_when=asyncio.FIRST_COMPLETED)
+            _, pending = await asyncio.wait([t1, t2], return_when=asyncio.FIRST_COMPLETED)
             for p in pending:
                 p.cancel()
     except WebSocketDisconnect:
