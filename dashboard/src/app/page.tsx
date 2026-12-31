@@ -702,22 +702,6 @@ export default function LightModeConverseAgent() {
               </div>
             ))}
           </div>
-
-          {/* Bottom 3 Telemetry Mini-Cards */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, marginTop: "auto" }}>
-            <div style={{ padding: 10, borderRadius: 10, background: "#f8fafc", border: "1px solid #e2e8f0" }}>
-              <div style={{ fontSize: 10, fontWeight: 700, color: "#0284c7" }}>Live Mic Buffer</div>
-              <div style={{ fontSize: 14, fontWeight: 800, color: "#0f172a", marginTop: 2 }}>64ms</div>
-            </div>
-            <div style={{ padding: 10, borderRadius: 10, background: "#f8fafc", border: "1px solid #e2e8f0" }}>
-              <div style={{ fontSize: 10, fontWeight: 700, color: "#059669" }}>DB Transactions</div>
-              <div style={{ fontSize: 14, fontWeight: 800, color: "#0f172a", marginTop: 2 }}>ACID + RLS</div>
-            </div>
-            <div style={{ padding: 10, borderRadius: 10, background: "#f8fafc", border: "1px solid #e2e8f0" }}>
-              <div style={{ fontSize: 10, fontWeight: 700, color: "#0d9488" }}>Audit Events</div>
-              <div style={{ fontSize: 14, fontWeight: 800, color: "#0f172a", marginTop: 2 }}>{events.length}</div>
-            </div>
-          </div>
         </section>
       </div>
     </div>
