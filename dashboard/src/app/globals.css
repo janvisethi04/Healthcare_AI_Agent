@@ -1,12 +1,11 @@
-@keyframes pulseOrb {
-  0%, 100% { transform: scale(1); box-shadow: 0 0 24px rgba(16, 185, 129, 0.45); }
-  50% { transform: scale(1.08); box-shadow: 0 0 42px rgba(56, 189, 248, 0.75); }
+@keyframes wavePulse {
+  0%, 100% { transform: scaleY(0.45); opacity: 0.7; }
+  50% { transform: scaleY(1); opacity: 1; }
 }
 
-@keyframes pulseRing {
-  0% { transform: scale(0.95); opacity: 0.75; }
-  70% { transform: scale(1.35); opacity: 0; }
-  100% { transform: scale(1.35); opacity: 0; }
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(1.25); }
 }
 
 * {
@@ -15,27 +14,26 @@
 
 body {
   margin: 0;
-  background:
-    radial-gradient(circle at 15% 15%, rgba(16, 185, 129, 0.08), transparent 35%),
-    radial-gradient(circle at 85% 20%, rgba(56, 189, 248, 0.09), transparent 40%),
-    #050811;
-  color: #e2e8f0;
+  background: linear-gradient(180deg, #f1f5f9 0%, #e8eff7 100%);
+  color: #0f172a;
   font-family: Inter, system-ui, -apple-system, sans-serif;
   min-height: 100vh;
 }
 
-.orb-live {
-  animation: pulseOrb 1.8s ease-in-out infinite;
+.wave-bar {
+  transform-origin: center;
+  animation: wavePulse 1.2s ease-in-out infinite;
 }
 
-.orb-ring {
-  animation: pulseRing 1.8s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+.live-dot {
+  animation: pulseDot 1.6s ease-in-out infinite;
 }
 
 ::-webkit-scrollbar {
   width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: #cbd5e1;
   border-radius: 999px;
 }
